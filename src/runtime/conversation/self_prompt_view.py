@@ -115,7 +115,17 @@ def compact_profile(profile: Mapping[str, Any], max_records: int = 8) -> dict[st
         return result
     if result.get("projection_schema") == "eris.root_profile.v1":
         return result
+    try:
+        from core.temporal_context import humanize_time_distance
+    except Exception:
+        humanize_time_distance = None  # type: ignore[assignment]
     for row in records:
+        if callable(humanize_time_distance) and "when" not in row:
+            ts = row.get("last_confirmed_at") or row.get("updated_at") or row.get("created_at")
+            if ts:
+                label = humanize_time_distance(ts)
+                if label:
+                    row["when"] = label
         for field in _PROFILE_AUDIT_FIELDS:
             row.pop(field, None)
     if "summary" not in result and records:

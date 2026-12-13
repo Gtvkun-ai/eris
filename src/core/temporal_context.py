@@ -83,6 +83,192 @@ def classify_time_of_day(hour: int) -> tuple[str, str]:
     return "late_night", "đêm khuya"
 
 
+def _parse_any_timestamp(value: Any) -> float:
+    """Chấp nhận epoch float/int hoặc chuỗi ISO-8601; trả 0.0 nếu không đọc được."""
+    if value is None or value == "":
+        return 0.0
+    if isinstance(value, (int, float)):
+        return max(0.0, float(value))
+    raw = str(value).strip()
+    if not raw:
+        return 0.0
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            _, tz = resolve_timezone()
+            dt = dt.replace(tzinfo=tz)
+        return max(0.0, dt.timestamp())
+    except Exception:
+        return 0.0
+
+
+def humanize_duration_vi(seconds: float) -> str:
+    """Đổi khoảng thời gian (giây) sang cách nói tự nhiên của con người."""
+    secs = max(0.0, float(seconds or 0.0))
+    if secs < 180.0:
+        return "vài phút"
+    if secs < 3600.0:
+        return f"cỡ {int(round(secs / 60.0))} phút"
+    hours = secs / 3600.0
+    if hours < 24.0:
+        return f"khoảng {int(round(hours))} tiếng"
+    days = secs / 86400.0
+    if days < 1.5:
+        return "1 ngày"
+    if days < 6.0:
+        return f"mấy hôm ({int(round(days))} ngày)"
+    if days < 11.5:
+        return "khoảng 1 tuần"
+    if days < 25.0:
+        weeks = max(2, int(round(days / 7.0)))
+        return f"khoảng {weeks} tuần"
+    if days < 46.0:
+        return "cỡ 1 tháng"
+    if days < 155.0:
+        months = max(2, int(round(days / 30.0)))
+        return f"cỡ {months} tháng"
+    if days < 300.0:
+        return "khoảng nửa năm"
+    years = max(1, int(round(days / 365.0)))
+    return f"khoảng {years} năm"
+
+
+def humanize_time_distance(
+    timestamp: Any,
+    *,
+    now_epoch: float | None = None,
+    fuzzy: bool = True,
+) -> str:
+    """Chuyển mốc thời gian sang cảm giác thời gian tự nhiên (có độ mờ theo tuổi ký ức)."""
+    ts = _parse_any_timestamp(timestamp)
+    if ts <= 0.0:
+        return ""
+    now = _safe_epoch(now_epoch) or time.time()
+    delta = now - ts
+    if delta < -300.0:
+        return ""
+    delta = max(0.0, delta)
+    if delta < 300.0:
+        return "vừa mới nãy"
+    if delta < 3600.0:
+        return "hồi nãy"
+    days = delta / 86400.0
+    if days < 1.0:
+        return "trong hôm nay"
+    if days < 2.0:
+        return "hôm qua"
+    if days < 6.0:
+        return "mấy hôm trước"
+    if days < 12.0:
+        return "tuần trước"
+    if days < 25.0:
+        weeks = max(2, int(round(days / 7.0)))
+        return f"khoảng {weeks} tuần trước"
+    if days < 46.0:
+        return "cỡ 1 tháng trước"
+    if days < 155.0:
+        months = max(2, int(round(days / 30.0)))
+        return f"mấy tháng trước (cỡ {months} tháng)"
+    if days < 300.0:
+        return "hồi nửa năm trước, nhớ hơi mang máng" if fuzzy else "khoảng nửa năm trước"
+    years = max(1, int(round(days / 365.0)))
+    if fuzzy:
+        return f"hồi lâu lắm rồi — nhớ mang máng khoảng {years} năm trước"
+    return f"khoảng {years} năm trước"
+
+
+def _timeline_path() -> "Path":
+    from pathlib import Path
+
+    eris_home = os.environ.get("ERIS_HOME", "").strip()
+    if eris_home:
+        return Path(eris_home) / "memory" / "core" / "relationship_timeline.json"
+    return Path.home() / "Documents" / "eris" / ".eris_home" / "memory" / "core" / "relationship_timeline.json"
+
+
+def load_or_update_relationship_timeline(
+    *,
+    now_epoch: float | None = None,
+    session_gap_threshold_sec: float = 1800.0,
+) -> dict[str, Any]:
+    """Lưu biên niên sử quan hệ siêu gọn (first_met, last_gap, longest_gap) không tốn LLM."""
+    now = _safe_epoch(now_epoch) or time.time()
+    path = _timeline_path()
+    data: dict[str, Any] = {}
+    try:
+        if path.is_file():
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+    except Exception:
+        data = {}
+
+    first_met = _safe_epoch(data.get("first_met_at")) or now
+    last_seen = _safe_epoch(data.get("last_session_at"))
+    prev_gap = _safe_epoch(data.get("previous_gap_seconds"))
+    longest_gap = _safe_epoch(data.get("longest_gap_seconds"))
+    total_sessions = int(data.get("total_sessions") or 0)
+
+    changed = not data
+    if last_seen > 0.0:
+        gap = max(0.0, now - last_seen)
+        if gap >= session_gap_threshold_sec:
+            prev_gap = gap
+            longest_gap = max(longest_gap, gap)
+            total_sessions += 1
+            changed = True
+    else:
+        total_sessions = max(1, total_sessions)
+        changed = True
+
+    updated = {
+        "first_met_at": first_met,
+        "last_session_at": now,
+        "previous_gap_seconds": round(prev_gap, 1),
+        "longest_gap_seconds": round(longest_gap, 1),
+        "total_sessions": total_sessions,
+    }
+    if changed or (now - last_seen) >= 300.0:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(updated, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+    return updated
+
+
+def read_relationship_timeline_summary(*, now_epoch: float | None = None) -> str:
+    """Trả 1 câu ngắn gọn (~120 ký tự) về mốc thời gian quan hệ để đưa vào CharacterPortrait."""
+    now = _safe_epoch(now_epoch) or time.time()
+    path = _timeline_path()
+    try:
+        if not path.is_file():
+            return ""
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return ""
+    except Exception:
+        return ""
+
+    parts: list[str] = []
+    first_met = _safe_epoch(data.get("first_met_at"))
+    if first_met > 0.0 and (now - first_met) >= 3600.0:
+        parts.append(f"quen nhau từ {humanize_time_distance(first_met, now_epoch=now)}")
+    prev_gap = _safe_epoch(data.get("previous_gap_seconds"))
+    if prev_gap >= 3600.0:
+        parts.append(f"lần xa gần nhất là {humanize_duration_vi(prev_gap)}")
+    longest_gap = _safe_epoch(data.get("longest_gap_seconds"))
+    if longest_gap >= 86400.0 and longest_gap > prev_gap * 1.15:
+        parts.append(f"từng xa lâu nhất {humanize_duration_vi(longest_gap)}")
+    if not parts:
+        return ""
+    return "Biên niên sử quan hệ (cảm giác thời gian tự nhiên): " + "; ".join(parts) + "."
+
+
 def _calendar_relation(now_local: datetime, previous_epoch: float, timezone: tzinfo) -> tuple[str, str]:
     if previous_epoch <= 0.0:
         return "first_or_unknown_session", "chưa có mốc phiên trước đáng tin"
@@ -98,7 +284,8 @@ def _calendar_relation(now_local: datetime, previous_epoch: float, timezone: tzi
     if day_delta == 1:
         return "yesterday_return", "lần trước là hôm qua"
     if day_delta > 1:
-        return f"days_ago:{day_delta}", f"lần trước cách đây {day_delta} ngày"
+        human = humanize_time_distance(previous_epoch, now_epoch=now_local.timestamp())
+        return f"days_ago:{day_delta}", f"lần trước là {human}" if human else f"lần trước cách đây {day_delta} ngày"
     # Đồng hồ hệ thống bị chỉnh lùi hoặc dữ liệu cũ mang timezone khác.
     return "clock_shift_or_future_marker", "mốc phiên trước lệch với đồng hồ hiện tại"
 
@@ -252,6 +439,13 @@ def build_temporal_context_from_runtime(runtime_owner: Any, *, now: float | None
     except Exception:
         last_session_at = 0.0
 
+    if not getattr(runtime_owner, "_relationship_timeline_primed", False):
+        try:
+            load_or_update_relationship_timeline(now_epoch=current)
+            runtime_owner._relationship_timeline_primed = True
+        except Exception:
+            pass
+
     return builder.build(
         now=current,
         session_started_at=started,
@@ -267,5 +461,9 @@ __all__ = [
     "TemporalContextBuilder",
     "build_temporal_context_from_runtime",
     "classify_time_of_day",
+    "humanize_duration_vi",
+    "humanize_time_distance",
+    "load_or_update_relationship_timeline",
+    "read_relationship_timeline_summary",
     "resolve_timezone",
 ]

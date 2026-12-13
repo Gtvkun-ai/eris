@@ -207,6 +207,14 @@ def build_character_portrait(
                 "familiarity", "closeness", "respect", "competition_sensitivity", "attachment_intensity"
             )}
             add("relationship", "relationship", "Quan hệ trong state: " + _top(props, minimum=0.0, max_items=5), priority=25)
+        try:
+            from core.temporal_context import read_relationship_timeline_summary
+
+            timeline_line = read_relationship_timeline_summary(now_epoch=sampled_at)
+            if timeline_line:
+                add("relationship_timeline", "relationship", timeline_line, priority=26)
+        except Exception:
+            pass
         beliefs = getattr(identity, "beliefs", {})
         if isinstance(beliefs, Mapping):
             # Trước đây lấy cứng 5 belief mạnh nhất, khiến belief vừa phải nhưng

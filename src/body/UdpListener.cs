@@ -1990,7 +1990,8 @@ public partial class UdpListener : Node2D
 		ConfigureContextMenuButton(_contextPrivateMindButton, "Inner Diary", "res://asset/Resource/emotion.png");
 		ConfigureContextMenuButton(_contextMemoryButton, "ERIS nhớ gì về bạn", "res://asset/Resource/emotion.png");
 		ConfigureContextMenuButton(_contextCapabilityButton, "Eris hiểu bạn", "res://asset/Resource/emotion.png");
-		ConfigureContextMenuButton(_contextLearningCanvasButton, "Learning Canvas (web) · Java DI", "res://asset/Resource/chat.png");
+		if (_contextLearningCanvasButton != null)
+			_contextLearningCanvasButton.Visible = false;
 		ConfigureContextMenuButton(_contextLiveStudioButton, "TikTok Live Studio", "res://asset/Resource/chat.png");
 		ConfigureContextMenuButton(_contextSettingsButton, "Cài đặt", "res://asset/Resource/emotion.png");
 		ConfigureContextMenuButton(_contextExitButton, "Thoát ERIS", "res://asset/Resource/exit.png");

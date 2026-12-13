@@ -507,7 +507,11 @@ class MicroReflexEngine:
             return None
 
         ts = float(self.clock() if timestamp is None else timestamp)
-        wav_path, wav_bytes = self._pick_audio(spec.vocal_subdirs)
+        vocal_cache_on = os.environ.get("ERIS_TTS_VOCAL_CACHE", "1").strip().lower() not in {"0", "false", "off", "no"}
+        if vocal_cache_on:
+            wav_path, wav_bytes = self._pick_audio(spec.vocal_subdirs)
+        else:
+            wav_path, wav_bytes = None, b""
 
         lip_envelope: tuple[float, ...] = ()
         frame_ms = 40

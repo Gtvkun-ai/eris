@@ -79,5 +79,44 @@
       "celeste maddy makes games maddy thorson noel berry"
     ],
     "source": "gemini_web_search"
+  },
+  "xem truoc game cu": {
+    "game_id": "researched_xem_truoc_game_cu_chua_xac_inh_u",
+    "title": "Xem trước game cũ (Chưa xác định được tựa game cụ thể từ tiêu đề tab trình duyệt)",
+    "genre": "Web Game / Trình duyệt (Không xác định thể loại cụ thể)",
+    "mechanics": "Tiêu đề cửa sổ 'Xem trước game cũ - Brave' chỉ là tiêu đề tab chung trên trình duyệt Brave (có thể là trang nháp, bản dịch tự động từ 'Old Game Preview', hoặc bản dựng thử nghiệm cục bộ) và không trùng khớp với bất kỳ tựa game thương mại hay indie công khai nào được ghi nhận. Hiện chưa có dữ liệu xác thực về hệ thống điều khiển phím/chuột hay luật chơi cụ thể của bản dựng này.",
+    "co_stream_focus": "Vì tiêu đề cửa sổ chưa hiển thị tên game cụ thể, co-host nên quan sát giao diện HUD, thanh công cụ hoặc màn hình mở đầu trong tab Brave để nhận diện lối chơi và các phím thao tác thực tế. Hãy tập trung bình luận vào các yếu tố bất ngờ của bản dựng thử nghiệm như lỗi vật lý (bug), đồ họa cổ điển hoặc phản ứng trực tiếp của streamer khi tự mày mò cơ chế.",
+    "keywords": [
+      "xem trước game cũ (chưa xác định được tựa game cụ thể từ tiêu đề tab trình duyệt)",
+      "xem trước game cũ",
+      "xem truoc game cu chua xac inh uoc tua game cu the tu tieu e tab trinh duyet"
+    ],
+    "source": "gemini_web_search"
+  },
+  "xem truoc game cu chua xac inh uoc tua game cu the tu tieu e tab trinh duyet": {
+    "game_id": "researched_xem_truoc_game_cu_chua_xac_inh_u",
+    "title": "Xem trước game cũ (Chưa xác định được tựa game cụ thể từ tiêu đề tab trình duyệt)",
+    "genre": "Web Game / Trình duyệt (Không xác định thể loại cụ thể)",
+    "mechanics": "Tiêu đề cửa sổ 'Xem trước game cũ - Brave' chỉ là tiêu đề tab chung trên trình duyệt Brave (có thể là trang nháp, bản dịch tự động từ 'Old Game Preview', hoặc bản dựng thử nghiệm cục bộ) và không trùng khớp với bất kỳ tựa game thương mại hay indie công khai nào được ghi nhận. Hiện chưa có dữ liệu xác thực về hệ thống điều khiển phím/chuột hay luật chơi cụ thể của bản dựng này.",
+    "co_stream_focus": "Vì tiêu đề cửa sổ chưa hiển thị tên game cụ thể, co-host nên quan sát giao diện HUD, thanh công cụ hoặc màn hình mở đầu trong tab Brave để nhận diện lối chơi và các phím thao tác thực tế. Hãy tập trung bình luận vào các yếu tố bất ngờ của bản dựng thử nghiệm như lỗi vật lý (bug), đồ họa cổ điển hoặc phản ứng trực tiếp của streamer khi tự mày mò cơ chế.",
+    "keywords": [
+      "xem trước game cũ (chưa xác định được tựa game cụ thể từ tiêu đề tab trình duyệt)",
+      "xem trước game cũ",
+      "xem truoc game cu chua xac inh uoc tua game cu the tu tieu e tab trinh duyet"
+    ],
+    "source": "gemini_web_search"
+  },
+  "xem truoc game cu brave": {
+    "game_id": "researched_xem_truoc_game_cu_chua_xac_inh_u",
+    "title": "Xem trước game cũ (Chưa xác định được tựa game cụ thể từ tiêu đề tab trình duyệt)",
+    "genre": "Web Game / Trình duyệt (Không xác định thể loại cụ thể)",
+    "mechanics": "Tiêu đề cửa sổ 'Xem trước game cũ - Brave' chỉ là tiêu đề tab chung trên trình duyệt Brave (có thể là trang nháp, bản dịch tự động từ 'Old Game Preview', hoặc bản dựng thử nghiệm cục bộ) và không trùng khớp với bất kỳ tựa game thương mại hay indie công khai nào được ghi nhận. Hiện chưa có dữ liệu xác thực về hệ thống điều khiển phím/chuột hay luật chơi cụ thể của bản dựng này.",
+    "co_stream_focus": "Vì tiêu đề cửa sổ chưa hiển thị tên game cụ thể, co-host nên quan sát giao diện HUD, thanh công cụ hoặc màn hình mở đầu trong tab Brave để nhận diện lối chơi và các phím thao tác thực tế. Hãy tập trung bình luận vào các yếu tố bất ngờ của bản dựng thử nghiệm như lỗi vật lý (bug), đồ họa cổ điển hoặc phản ứng trực tiếp của streamer khi tự mày mò cơ chế.",
+    "keywords": [
+      "xem trước game cũ (chưa xác định được tựa game cụ thể từ tiêu đề tab trình duyệt)",
+      "xem trước game cũ",
+      "xem truoc game cu chua xac inh uoc tua game cu the tu tieu e tab trinh duyet"
+    ],
+    "source": "gemini_web_search"
   }
 }
