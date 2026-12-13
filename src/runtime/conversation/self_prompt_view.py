@@ -678,4 +678,19 @@ def project_runtime_context(context: Mapping[str, Any], self_view: Mapping[str, 
         val = result.get(key)
         if isinstance(val, str) and len(val) > limit:
             result[key] = val[:limit].rstrip() + "…"
+
+    def _bound_struct(obj: Any, *, max_str: int = 420, max_list: int = 4, depth: int = 0) -> Any:
+        if depth > 4:
+            return str(obj)[:max_str] if obj is not None else None
+        if isinstance(obj, str):
+            return obj if len(obj) <= max_str else obj[:max_str].rstrip() + "…"
+        if isinstance(obj, list):
+            return [_bound_struct(x, max_str=max_str, max_list=max_list, depth=depth + 1) for x in obj[-max_list:]]
+        if isinstance(obj, dict):
+            return {k: _bound_struct(v, max_str=max_str, max_list=max_list, depth=depth + 1) for k, v in obj.items()}
+        return obj
+
+    for struct_key in ("social_situation_evidence", "conversation_status", "background_proposals", "open_loop_hints"):
+        if struct_key in result and isinstance(result[struct_key], (dict, list)):
+            result[struct_key] = _bound_struct(result[struct_key])
     return result

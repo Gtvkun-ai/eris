@@ -1287,7 +1287,29 @@ class AIAutonomousOrchestrator:
                 if pending and pending[0] is item:
                     pending.popleft()
         else:
-            self._run_v12_signal("autonomous_signal")
+            now = time.time()
+            last_user_at = float(getattr(host, "_temporal_last_user_turn_at", 0.0) or 0.0)
+            last_asst_at = float(getattr(host, "_temporal_last_assistant_turn_at", 0.0) or 0.0)
+            last_activity = max(last_user_at, last_asst_at)
+            try:
+                min_idle = max(0.0, float(os.getenv("ERIS_AUTONOMOUS_MIN_IDLE_SEC", "35") or 35.0))
+            except (TypeError, ValueError):
+                min_idle = 35.0
+            if min_idle > 0.0 and last_activity > 0.0:
+                elapsed = max(0.0, now - last_activity)
+                if elapsed < min_idle:
+                    sleep = getattr(host, "_sleep_interruptible", None)
+                    if callable(sleep):
+                        sleep(min(5.0, max(0.5, min_idle - elapsed)))
+                    return bool(getattr(self.host, "running", True))
+            timing_meta: dict[str, Any] = {}
+            if last_activity > 0.0:
+                timing_meta["seconds_since_last_interaction"] = round(max(0.0, now - last_activity), 1)
+            if last_user_at > 0.0:
+                timing_meta["seconds_since_user_turn"] = round(max(0.0, now - last_user_at), 1)
+            if last_asst_at > 0.0:
+                timing_meta["seconds_since_assistant_speech"] = round(max(0.0, now - last_asst_at), 1)
+            self._run_v12_signal("autonomous_signal", metadata=timing_meta)
         return bool(getattr(self.host, "running", True))
 
 

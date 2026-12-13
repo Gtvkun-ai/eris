@@ -272,8 +272,15 @@ class RootConversationSession:
         self, *, router: Any, client: Any, system: str,
         schema: Mapping[str, Any], messages: list[dict[str, str]],
     ) -> tuple[dict[str, Any], str]:
+        msg_chars = [len(message.get("content", "")) for message in messages]
         self._log("info", "[root-session] request_size messages=%d message_chars=%s estimated_tokens=%d estimator=chars3",
-                  len(messages), [len(message.get("content", "")) for message in messages], estimate_tokens(messages))
+                  len(messages), msg_chars, estimate_tokens(messages))
+        if msg_chars and msg_chars[-1] > 14000 and isinstance(self._state.current_step_payload, Mapping):
+            top_keys = sorted(
+                ((k, len(json.dumps(v, ensure_ascii=False, default=str))) for k, v in self._state.current_step_payload.items()),
+                key=lambda item: -item[1],
+            )[:5]
+            self._log("info", "[root-session] step_payload_top_keys=%s", top_keys)
         raw: list[str] = []
         from llm.raw_trace import worker_role_context
         with worker_role_context("executive"):
