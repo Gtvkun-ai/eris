@@ -10,14 +10,14 @@ from typing import Any
 
 EXPRESSION_ALIASES = {
     "neutral": "calm", "flat_calm": "calm", "calm": "calm",
-    "warm_soft": "warm", "soft_near": "warm", "warm": "warm",
-    "small_smile": "warm", "warm_playful": "amused", "amused": "amused",
+    "warm_soft": "warm", "soft_near": "warm", "warm": "warm", "soft_warm": "warm", "guarded_warm": "warm",
+    "small_smile": "warm", "warm_playful": "amused", "amused": "amused", "playful": "amused",
     "dry": "dry", "deadpan": "dry", "dry_tease": "dry",
     "mischief": "teasing", "mischief_soft": "teasing", "teasing": "teasing",
     "curious": "curious", "curious_soft": "curious", "thinking": "curious",
-    "focused": "focused", "focus": "focused", "flat_cold": "focused",
+    "focused": "focused", "focus": "focused", "flat_cold": "focused", "cold_precision": "focused",
     "quiet_low": "low", "quiet_soft": "low", "tired_soft": "low",
-    "distant": "low", "low": "low", "skeptical": "skeptical",
+    "distant": "low", "low": "low", "sad_distant": "low", "skeptical": "skeptical",
     "concerned": "concerned", "annoyed_soft": "annoyed_soft",
     "surprise": "surprised_soft", "surprised_soft": "surprised_soft",
     # BIEUCAM: tên preset mới phải đi trực tiếp đến native SetExpression.

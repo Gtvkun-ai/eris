@@ -81,6 +81,8 @@ class NextConversationMove:
     canvas_segments: tuple[dict[str, str], ...] = ()
     # Decision summary used only for attribution after successful delivery.
     interaction_choice: Mapping[str, str] = field(default_factory=dict)
+    # Optional Japanese spoken line from Root to skip redundant VI->JA localizer LLM hop.
+    speech_ja: str = ""
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> "NextConversationMove":
@@ -109,6 +111,7 @@ class NextConversationMove:
             canvas_segments=tuple({"block_id": str(p.get("block_id", ""))[:120], "say": str(p.get("say", ""))[:1200]}
                 for p in (data.get("canvas_segments") or ())[:6] if isinstance(p, Mapping))
                 if isinstance(data.get("canvas_segments", ()), (tuple, list)) else (),
+            speech_ja=_text(data.get("speech_ja"), 4000),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -124,6 +127,7 @@ class NextConversationMove:
             **({"document_source": self.document_source} if self.document_source else {}),
             **({"presentation_blocks": list(self.presentation_blocks)} if self.presentation_blocks else {}),
             **({"canvas_segments": list(self.canvas_segments)} if self.canvas_segments else {}),
+            **({"speech_ja": self.speech_ja} if self.speech_ja else {}),
         }
 
 

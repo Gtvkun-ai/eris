@@ -448,9 +448,9 @@ class RuntimeConversationWriter:
         )
         if is_literal:
             # Prose recovered from Root or direct dialogue is already spoken dialogue, not a writing brief.
-            # Keep it verbatim and reuse localization/prepare/TTS downstream.
+            # If Root already provided Japanese speech_ja, pass it straight to TTS to skip the extra localizer LLM hop.
             def generate(**kwargs):
-                return {"should_speak": True, "text": turn.move.say, "speech_text": "",
+                return {"should_speak": True, "text": turn.move.say, "speech_text": turn.move.speech_ja or "",
                         "display_language": str(kwargs.get("language_hint", "vi")),
                         "llm_malformed_json_repair": True,
                         "_fast_passed": True}

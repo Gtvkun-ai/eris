@@ -135,14 +135,15 @@ class Live2DRenderer:
             self._glfw = glfw
             self._window = window
             self._screen_size = screen_size
-            self._sync_window_size_for_scale(self._runtime_scale)
             self._show_window(glfw, window)
 
             live2d.init()
             live2d.glInit()
             model = live2d.LAppModel()
             model.LoadModelJson(str(model_path))
+            self._sync_window_size_for_scale(self._runtime_scale, model=model)
             fb_width, fb_height = glfw.get_framebuffer_size(window)
+            self._update_gl_viewport(fb_width, fb_height)
             model.Resize(max(1, fb_width), max(1, fb_height))
             self._apply_model_scale_and_offset(model, self._runtime_scale)
             model.SetAutoBlinkEnable(True)
@@ -878,8 +879,17 @@ class Live2DRenderer:
         head_compensation = -0.42 * (float(scale) - DEFAULT_LIVE2D_SCALE)
         return float(base_offset_y) + head_compensation
 
-    def _sync_window_size_for_scale(self, scale: float) -> None:
-        """Tự động mở rộng cửa sổ trong suốt khi phóng to (>1.0) để mũ phù thủy và tay áo không bị crop."""
+    @staticmethod
+    def _update_gl_viewport(width: int, height: int) -> None:
+        try:
+            from OpenGL.GL import glViewport  # type: ignore
+
+            glViewport(0, 0, max(1, int(width)), max(1, int(height)))
+        except Exception:
+            pass
+
+    def _sync_window_size_for_scale(self, scale: float, *, model: Any = None) -> None:
+        """Tự động mở rộng cửa sổ trong suốt khi phóng to (>1.0) và đồng bộ glViewport để không méo hình."""
         glfw = getattr(self, "_glfw", None)
         window = getattr(self, "_window", None)
         if glfw is None or window is None:
@@ -892,14 +902,17 @@ class Live2DRenderer:
             target_w = min(screen_w, int(round(base_w * max(1.0, grow * 1.25))))
             target_h = min(screen_h, int(round(base_h * min(1.125, grow))))
             cur_w, cur_h = glfw.get_window_size(window)
-            if abs(cur_w - target_w) < 4 and abs(cur_h - target_h) < 4:
-                return
-            cur_x, cur_y = glfw.get_window_pos(window)
-            center_x = cur_x + cur_w / 2.0
-            new_x = int(round(center_x - target_w / 2.0))
-            new_y = max(0, min(screen_h - target_h, cur_y - (target_h - cur_h)))
-            glfw.set_window_size(window, target_w, target_h)
-            glfw.set_window_pos(window, new_x, new_y)
+            if abs(cur_w - target_w) >= 4 or abs(cur_h - target_h) >= 4:
+                cur_x, cur_y = glfw.get_window_pos(window)
+                center_x = cur_x + cur_w / 2.0
+                new_x = int(round(center_x - target_w / 2.0))
+                new_y = max(0, min(screen_h - target_h, cur_y - (target_h - cur_h)))
+                glfw.set_window_size(window, target_w, target_h)
+                glfw.set_window_pos(window, new_x, new_y)
+                fb_w, fb_h = glfw.get_framebuffer_size(window)
+                self._update_gl_viewport(fb_w, fb_h)
+                if model is not None:
+                    model.Resize(max(1, fb_w), max(1, fb_h))
         except Exception:
             pass
 
@@ -921,13 +934,14 @@ class Live2DRenderer:
         if abs(target - self._runtime_scale) < 1e-4:
             return
         self._runtime_scale = target
-        self._sync_window_size_for_scale(self._runtime_scale)
+        self._sync_window_size_for_scale(self._runtime_scale, model=model)
         self._apply_model_scale_and_offset(model, self._runtime_scale)
         save_persisted_scale(self._runtime_scale)
 
     def _install_callbacks(self, glfw: Any, window: Any, model: Any) -> None:
         def on_framebuffer_size(_window: Any, width: int, height: int) -> None:
             if width > 0 and height > 0:
+                self._update_gl_viewport(width, height)
                 model.Resize(width, height)
                 self._apply_model_scale_and_offset(model, self._runtime_scale)
 

@@ -91,7 +91,10 @@ class StagePlanner:
         decision.delivery_hint = str(getattr(decision, "delivery_hint", "") or "") or plan.delivery_hint
         decision.nonverbal_cue = str(getattr(decision, "nonverbal_cue", "") or "") or plan.nonverbal_cue
         decision.stage_motion = str(getattr(decision, "stage_motion", "") or "") or plan.stage_motion
-        decision.performance_hint = str(expression.get("preset", "") or hint or "neutral")
+        resolved_preset = str(expression.get("preset", "") or hint or "neutral")
+        decision.performance_hint = resolved_preset
+        if resolved_preset and resolved_preset != "neutral" and hasattr(decision, "emotion"):
+            decision.emotion = resolved_preset
         if int(getattr(decision, "direction", 0) or 0) == 0:
             decision.direction = plan.direction
         if float(getattr(decision, "target_x", -1.0) or -1.0) < 0.0:

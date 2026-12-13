@@ -662,5 +662,20 @@ def project_runtime_context(context: Mapping[str, Any], self_view: Mapping[str, 
         left, right = memory_text.find(start), memory_text.find(end)
         if left >= 0 and right >= left and recap in memory_text[left:right]:
             result["memory_context"] = (memory_text[:left] + memory_text[right + len(end):]).strip()
-    # Grounding/vision is deliberately untouched (step 5 is deferred).
+
+    # Tối ưu payload gửi lên Root LLM (bản transport chỉ-đọc, không ảnh hưởng state gốc):
+    # - Bỏ metadata debug nội bộ không cần thiết cho LLM.
+    # - Giữ trần hợp lý cho các khối văn bản dài dễ làm phình token vượt ngưỡng Whale2API.
+    result.pop("context_assembler", None)
+    _TEXT_CAPS = {
+        "affective_voice_context": 1200,
+        "private_cognition_context": 1500,
+        "grounding_context": 2800,
+        "discourse_context": 1200,
+        "interrupt_context": 1200,
+    }
+    for key, limit in _TEXT_CAPS.items():
+        val = result.get(key)
+        if isinstance(val, str) and len(val) > limit:
+            result[key] = val[:limit].rstrip() + "…"
     return result

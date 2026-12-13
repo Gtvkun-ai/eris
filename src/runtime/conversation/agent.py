@@ -50,6 +50,7 @@ NEXT_MOVE_SCHEMA: dict[str, Any] = {
                 "interaction_choice": INTERACTION_CHOICE_SCHEMA,
                 "intent": {"type": "string"},
                 "say": {"type": "string"},
+                "speech_ja": {"type": "string"},
                 "delivery": {"type": "string"},
                 "after": {"type": "string", "enum": ["wait_user", "may_continue", "continue_self"]},
                 "document_source": {"type": "string"},
