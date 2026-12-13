@@ -215,6 +215,14 @@ def build_character_portrait(
                 add("relationship_timeline", "relationship", timeline_line, priority=26)
         except Exception:
             pass
+        try:
+            from memory.shared_threads import read_shared_threads_summary
+
+            threads_line = read_shared_threads_summary(now_epoch=sampled_at, max_items=5)
+            if threads_line:
+                add("shared_threads", "relationship", threads_line, priority=27)
+        except Exception:
+            pass
         beliefs = getattr(identity, "beliefs", {})
         if isinstance(beliefs, Mapping):
             # Trước đây lấy cứng 5 belief mạnh nhất, khiến belief vừa phải nhưng

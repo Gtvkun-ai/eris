@@ -961,6 +961,8 @@ class PublicOutputRuntimeMixin:
                         reason=event_type,
                     )
             elif event_type == "audio_done":
+                if not is_public_live:
+                    self._temporal_last_assistant_turn_at = time.time()
                 public_lifecycle.transition(
                     "DONE",
                     turn_id=stage_frame.turn_id,

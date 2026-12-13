@@ -112,6 +112,10 @@
       {
         "Name": "angry_pout",
         "File": "expressions/angry_pout.exp3.json"
+      },
+      {
+        "Name": "crying_tears",
+        "File": "expressions/crying_tears.exp3.json"
       }
     ],
     "Motions": {

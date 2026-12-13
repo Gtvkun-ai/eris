@@ -48,6 +48,7 @@ _STAGE_PRESETS: dict[str, StagePlan] = {
     "star_eyes": StagePlan(delivery_hint="lively_curious", nonverbal_cue="laugh_soft", stage_motion="tilt_head"),
     "angry_pout": StagePlan(delivery_hint="pout_tease", nonverbal_cue="scoff_soft", stage_motion="look_away"),
     "teehee": StagePlan(delivery_hint="mischievous_tease", nonverbal_cue="laugh_soft", stage_motion="tilt_head"),
+    "crying_tears": StagePlan(delivery_hint="low_quiet", nonverbal_cue="soft_breath", stage_motion="look_down"),
 }
 
 

@@ -267,6 +267,7 @@ _EMOTION_TARGETS: dict[str, ExpressionTarget] = {
     "heart_eyes": ExpressionTarget(mouth_form=0.55, cheek=0.85, mouth_corner_l=0.35, mouth_corner_r=0.35),
     "star_eyes": ExpressionTarget(mouth_form=0.65, brow_left=0.35, brow_right=0.35, eye_open_left=1.0, eye_open_right=1.0),
     "angry_pout": ExpressionTarget(mouth_form=-0.35, brow_left=-0.65, brow_right=-0.65, lip_press=0.35, angle_z=-1.5),
+    "crying_tears": ExpressionTarget(mouth_form=-0.55, brow_left=0.85, brow_right=0.85, cheek=0.55, angle_x=-1.0),
 }
 
 _EMOTION_ALIASES = {
@@ -304,6 +305,10 @@ _EMOTION_ALIASES = {
     "excited_star": "star_eyes",
     "pout_angry": "angry_pout",
     "huff": "angry_pout",
+    "crying": "crying_tears",
+    "cry": "crying_tears",
+    "tears": "crying_tears",
+    "teary": "crying_tears",
 }
 
 # Preserve asset names so native playback can select exact expressions.
@@ -480,6 +485,11 @@ class Live2DStageState:
             self._thinking = False
             self._speaking = True
             resolved_context = self._resolve_speech_context(payload, speech_context)
+            if not emotion and self._emotion in {"neutral", "calm", "thinking"}:
+                hint_emotion = str(getattr(resolved_context, "delivery_hint", "") or "").strip().lower()
+                if hint_emotion and hint_emotion not in {"neutral", "calm"}:
+                    self._emotion = self._normalize_emotion(hint_emotion)
+                    self._emotion_at = now
             event_key = self._speech_context_key(payload)
             # Event mirror rỗng thường đến ngay sau event audio có turn_id. Giữ
             # owner có khóa thay vì để payload rỗng xóa danh tính câu đang phát.

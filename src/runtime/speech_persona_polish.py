@@ -228,8 +228,8 @@ def resolve_speech_persona_policy(
 
     enabled = _runtime_bool("speech_persona_polish", True)
     profile = _runtime_text("speech_persona_profile", _PROFILE_NAME).strip().lower()
-    source_warmth = _runtime_float("speech_persona_warmth", 0.36)
-    source_cuteness = _runtime_float("speech_persona_cuteness", 0.08)
+    source_warmth = _runtime_float("speech_persona_warmth", 0.42)
+    source_cuteness = _runtime_float("speech_persona_cuteness", 0.18)
     warmth = source_warmth
     cuteness = source_cuteness
     style = str(prosody_style or "").strip().lower()
@@ -256,8 +256,8 @@ def resolve_speech_persona_policy(
         "cat_mouth", "star_eyes", "heart_eyes", "angry_pout",
     }:
         mode = "mischievous"
-        warmth = min(0.42, max(warmth, 0.24))
-        cuteness = min(0.24, max(cuteness, 0.12))
+        warmth = min(0.50, max(warmth, 0.30))
+        cuteness = min(0.30, max(cuteness, 0.16))
     elif style in {"soft_tease", "gentle", "warm", "warm_soft", "curious_soft"}:
         mode = "soft"
         warmth = min(0.48, max(warmth, 0.22))

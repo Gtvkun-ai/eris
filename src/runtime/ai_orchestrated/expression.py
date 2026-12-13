@@ -202,6 +202,7 @@ class IdentityExpressionBridge:
             "teasing", "teehee", "teehee_right", "smirk_minor", "smirk_disdain",
             "cat_mouth", "star_eyes", "heart_eyes", "angry_pout", "blush_affection",
             "yan_warning", "lazy_deadpan", "wink_correct", "wink_correct_right",
+            "crying_tears", "sad_empathy",
         }
         if requested in _EXPRESSIVE_HINTS:
             requested_score = 0.72
