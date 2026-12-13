@@ -95,12 +95,12 @@ class BridgeTests(unittest.TestCase):
         self.live.on_audio_outcome('d1','delivered')
         self.assertIsNone(self.live.session)
 
-    def test_ja_setting_does_not_call_root(self):
+    def test_unsupported_language_setting_does_not_call_root(self):
         self.language_patch.stop()
-        with patch('runtime.speech_contract.configured_speech_language',return_value='ja'):
+        with patch('runtime.speech_contract.configured_speech_language', return_value='de'):
             self.push('1')
-            self.assertEqual(self.live.tick(),'tts_config_blocked')
-            self.assertEqual(self.kernel.calls,[])
+            self.assertEqual(self.live.tick(), 'tts_config_blocked')
+            self.assertEqual(self.kernel.calls, [])
         self.language_patch.start()
 
     def test_busy_merge_keeps_gift_and_new_comment(self):
@@ -119,5 +119,17 @@ class BridgeTests(unittest.TestCase):
     def test_disabled_by_default(self):
         live=ErisLiveRuntime(SimpleNamespace(),enabled=False)
         with self.assertRaises(PermissionError): live.start('x',background=False)
+
+    def test_audio_busy_property_blocks_tick(self):
+        from runtime.interaction_clock import InteractionClock
+        clock=InteractionClock()
+        clock.mark_audio_started(turn_id='turn-1')
+        self.host.interaction_clock=clock
+        self.push('busy-audio')
+        self.assertEqual(self.live.tick(),'audio_busy')
+        self.assertEqual(self.kernel.calls,[])
+        clock.mark_audio_finished(turn_id='turn-1')
+        self.assertEqual(self.live.tick(),'no_reply')
+        self.assertEqual(len(self.kernel.calls),1)
 
 if __name__=='__main__': unittest.main()

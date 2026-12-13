@@ -36,7 +36,7 @@ class ErisLiveRuntime:
         self.learning = LiveAggregateLearning()
         self.mode = 'offline'
         self._started_at = 0.0
-        self._events_preview: deque[dict] = deque(maxlen=12)  # RAM, public-only
+        self._events_preview: deque[dict] = deque(maxlen=32)  # RAM, public-only
         self.session: LiveSession | None = None
         self._last_batch: LiveBatch | None = None
         self._stop = threading.Event()
@@ -47,6 +47,11 @@ class ErisLiveRuntime:
         self.blocked_reason = ''
         self._tracked_dids: set[str] = set()
         self._speaking_did = ''
+        self._last_speech_at = 0.0
+
+    @property
+    def is_active(self) -> bool:
+        return bool(self.lifecycle.snapshot()[2])
 
     def start(self, room_id: str, *, connect: bool = False, background: bool = True) -> int:
         if not self.enabled:
@@ -68,6 +73,7 @@ class ErisLiveRuntime:
             self._terminal.clear()
             self._tracked_dids.clear()
             self._speaking_did = ''
+            self._last_speech_at = time.time()
             self._stop = threading.Event()  # Old worker keeps old signal.
             if background:
                 self._worker = threading.Thread(target=self._work_loop,
@@ -101,6 +107,7 @@ class ErisLiveRuntime:
             live_ids_at_stop = set(self._tracked_dids)
             self._tracked_dids.clear()
             self._speaking_did = ''
+            self._last_speech_at = time.time()
         if was_active and previous_started_at:
             self.learning.finish(previous_counts, duration_s=time.time() - previous_started_at)
         if connector is not None:
@@ -132,18 +139,9 @@ class ErisLiveRuntime:
     def _owner_busy(self) -> bool:
         if bool(getattr(self.host, '_chat_processing', False)):
             return True
-        sid = str(getattr(self.host, 'conversation_id', '') or
-                  getattr(self.host, 'thread_id', '') or 'foreground:primary')[:180]
-        if sid.startswith('public_live:'):
-            return False
-        kernel = getattr(self.host, 'conversation_kernel', None)
-        if kernel is None:
-            return False
-        try:
-            phase = getattr(kernel.snapshot(sid).phase, 'value', '')
-            return phase in _BUSY
-        except Exception:
-            return False
+        if bool(getattr(self.host, 'chat_mode', False)):
+            return True
+        return False
 
     def guard(self, *, room: str, epoch: int) -> bool:
         return self.lifecycle.valid(room, epoch)
@@ -201,8 +199,9 @@ class ErisLiveRuntime:
             return 'inactive'
         # Ngăn Root/DeepSeek sinh câu không thể phát vì cài đặt TTS đang ja.
         from runtime.speech_contract import configured_speech_language
-        if configured_speech_language() != 'vi':
-            self.blocked_reason = 'set_tts_language_to_vi_before_live'
+        lang = configured_speech_language()
+        if lang not in {'vi', 'ja', 'en'}:
+            self.blocked_reason = f'unsupported_tts_language_{lang}'
             return 'tts_config_blocked'
         self.blocked_reason = ''
         events = self.intake.drain()
@@ -236,7 +235,7 @@ class ErisLiveRuntime:
             return 'busy'
         clock = getattr(self.host, 'interaction_clock', None)
         audio_busy = getattr(clock, 'speech_floor_busy', None)
-        if callable(audio_busy) and audio_busy():
+        if audio_busy() if callable(audio_busy) else bool(audio_busy):
             self.counters.root_busy += 1
             return 'audio_busy'
         chosen = self._last_batch
@@ -371,11 +370,18 @@ class ErisLiveRuntime:
             current_did = self._speaking_did
             # Text already passed the public-output gate. Never expose owner chat.
             caption = str(self.session._pending.get(current_did, '') if self.session else '')[:360]
+            public_replies = [
+                {'id': str(item.get('delivery_id', ''))[:40],
+                 'text': str(item.get('content', ''))[:360]}
+                for item in (self.session.history() if self.session else ())
+                if item.get('role') == 'assistant' and item.get('delivery_status') == 'delivered'
+            ][-8:]
             connection = getattr(self._connector, 'connection_state', 'disconnected')
         return {'active': active, 'room': room, 'epoch': epoch,
                 'mode': self.mode, 'connection': connection,
                 'uptime_s': round(max(0, time.time() - self._started_at), 1) if active else 0,
                 'events': preview, 'caption': caption, 'audio_speaking': bool(current_did),
+                'public_replies': public_replies,
                 'experience': self.experience.public_summary(),
                 'queue_depth': self.intake.depth, 'blocked_reason': self.blocked_reason,
                 **self.counters.snapshot()}

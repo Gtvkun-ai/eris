@@ -113,7 +113,9 @@ class Live2DBodyConfig:
     @classmethod
     def from_env(cls, *, root: Path | None = None) -> "Live2DBodyConfig":
         project_root = root or Path(__file__).resolve().parents[1]
-        default_model = project_root / "assets" / "live2d" / "infj" / "infj.model3.json"
+        default_model = project_root / "assets" / "live2d" / "eris_witch" / "eris_witch.model3.json"
+        if not default_model.is_file():
+            default_model = project_root / "assets" / "live2d" / "infj" / "infj.model3.json"
         model_path = Path(os.getenv("ERIS_LIVE2D_MODEL", str(default_model))).expanduser()
         persisted_scale = read_persisted_scale()
         default_scale = persisted_scale if persisted_scale is not None else DEFAULT_LIVE2D_SCALE

@@ -47,7 +47,7 @@ public partial class UdpListener
 
 	[ExportGroup("Live2D Body")]
 	[Export] public bool EnableLive2DSwitch = true;
-	[Export] public string Live2DModelPath = "src/assets/live2d/infj/infj.model3.json";
+	[Export] public string Live2DModelPath = "src/assets/live2d/eris_witch/eris_witch.model3.json";
 	[Export(PropertyHint.Range, "1,65535,1")] public int Live2DStagePort = 4252;
 	[Export] public bool RememberBodyRendererMode = true;
 	[Export(PropertyHint.Range, "320,1600,1")] public int Live2DWindowWidth = 600;

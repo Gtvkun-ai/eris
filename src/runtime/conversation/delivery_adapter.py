@@ -70,6 +70,16 @@ class RuntimeConversationDeliveryAdapter:
             # cognition nội bộ dùng lại. Parser/body là JSON boundary nên phải hạ domain
             # object về primitive và bỏ cache _typed_* trước json.dumps.
             payload = public_payload(rendered.metadata.get("provider_payload", {}) or {})
+            if is_live:
+                from dataclasses import replace
+                from runtime.live.scope import sanitize_live_speech
+                clean_display = sanitize_live_speech(rendered.surface.display_text)
+                clean_speech = sanitize_live_speech(rendered.surface.speech_text) if rendered.surface.speech_text else ""
+                rendered = replace(rendered, surface=replace(
+                    rendered.surface,
+                    display_text=clean_display,
+                    speech_text=clean_speech,
+                ))
             payload["text"] = rendered.surface.display_text
             if rendered.surface.speech_text:
                 payload["speech_text"] = rendered.surface.speech_text
@@ -179,9 +189,9 @@ class RuntimeConversationDeliveryAdapter:
         if is_live:
             from runtime.live.scope import validate_public_output
             from runtime.speech_contract import configured_speech_language
-            if configured_speech_language() != 'vi':
-                # Chưa có turn-scoped voice pin trong body. Không phát nhầm ja.
-                raise RuntimeError("live_requires_vietnamese_tts_setting")
+            lang = configured_speech_language()
+            if lang not in {'ja', 'vi', 'en'}:
+                raise RuntimeError(f"unsupported_live_tts_setting_{lang}")
             validate_public_output(*spoken_surfaces)
             if not live.guard_turn(turn):
                 raise RuntimeError("live_room_stale_before_send")

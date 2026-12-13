@@ -58,4 +58,9 @@ class ScopeRootTests(unittest.TestCase):
                            recent_history=(),note='',runtime_context={'__audience_scope':'public_live'})
         self.assertIsInstance(result,NoReply)
 
+    def test_sanitize_live_speech_removes_master_terms(self):
+        from runtime.live.scope import sanitize_live_speech
+        self.assertEqual(sanitize_live_speech('Chào chủ nhân ạ!'), 'Chào mọi người ạ!')
+        self.assertEqual(sanitize_live_speech('người hầu Eris đây'), 'Eris Eris đây')
+
 if __name__=='__main__': unittest.main()

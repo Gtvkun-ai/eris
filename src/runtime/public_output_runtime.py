@@ -385,6 +385,12 @@ class PublicOutputRuntimeMixin:
             payload.setdefault("event_trace_id", str(performance_context.get("event_trace_id") or ""))
             payload.setdefault("generation_epoch", int(performance_context.get("generation_epoch", 0) or 0))
             payload.setdefault("public_intent_owner", str(performance_context.get("public_intent_owner") or ("intent_planner" if channel_name == "chat" else "")))
+        _perf_ctx = performance_context if isinstance(performance_context, Mapping) else {}
+        is_public_live = (
+            str(_perf_ctx.get("audience_scope", "") or "").strip().lower() == "public_live"
+            or str(_perf_ctx.get("conversation_session_id", "") or "").startswith("public_live:")
+            or str(getattr(prepared, "session_id", "") or "").startswith("public_live:")
+        )
         if is_public_live:
             # Không gửi ai_panel/private_mind_digest/owner state sang live surface.
             private_digest, private_life_digest = {}, {}

@@ -103,18 +103,30 @@ class InfjParameterProfile:
         """Clamp theo semantics trước khi giao cho Cubism Core."""
         if parameter_id == "ParamAngleX":
             return self.clamp_angle_x(value)
+        if parameter_id == "ParamAngleY":
+            return _clamp(value, -20.0, 20.0)
         if parameter_id == "ParamAngleZ":
             return self.clamp_angle_z(value)
+        if parameter_id in {"ParamBodyAngleX", "ParamBodyAngleY"}:
+            return _clamp(value, -30.0, 30.0)
+        if parameter_id == "ParamBodyAngleZ":
+            return _clamp(value, -10.0, 10.0)
         if parameter_id in {"ParamEyeLOpen", "ParamEyeROpen"}:
             return self.clamp_eye_open(value)
+        if parameter_id in {"ParamEyeLSmile", "ParamEyeRSmile"}:
+            return _clamp(value, 0.0, 1.0)
         if parameter_id in {"eyeballxl", "eyeballxr", "eyebally", "eyeballyr", "ParamEyeBallX", "ParamEyeBallY"}:
             return self.clamp_eye_axis(value)
-        if parameter_id in {"ParamBrowLAngle", "ParamBrowRAngle"}:
+        if parameter_id in {"ParamBrowLAngle", "ParamBrowRAngle", "ParamBrowLY", "ParamBrowLForm", "ParamBrowRY", "ParamBrowRForm"}:
             return self.clamp_brow(value)
-        if parameter_id in {"ParamErisMouthCornerL", "ParamErisMouthCornerR"}:
+        if parameter_id in {"ParamErisMouthCornerL", "ParamErisMouthCornerR", "Param49"}:
             return _clamp(value, -1.0, 1.0)
-        if parameter_id in {"ParamErisLipPress", "ParamErisTongue", "ParamCheek", "ParamBreath", "ParamEyeHighlight"}:
+        if parameter_id in {"ParamErisLipPress", "ParamErisTongue", "ParamCheek", "ParamBreath", "ParamEyeHighlight", "Param21", "Param45", "Param46", "Param47", "Param48", "Param50", "Param51", "Param52"}:
             return _clamp(value, 0.0, 1.0)
+        if parameter_id == "Param20":
+            return _clamp(value, -30.0, 30.0)
+        if parameter_id in {"Param53", "Param59", "Param60", "Param61", "Param62", "Param64", "Param65", "Param66", "Param67", "Param68", "Param69", "Param71", "Param72"}:
+            return _clamp(value, 0.0, 30.0)
         if parameter_id == "ParamMouthForm":
             return self.clamp_mouth_form(value)
         if parameter_id == "ParamMouthOpenY":

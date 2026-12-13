@@ -84,6 +84,12 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.session.history()[-1]['content'],'Xin chào mọi người!')
         self.assertEqual(len(self.host.chat_history),1)
 
+    def test_live_delivery_sanitizes_master_terms(self):
+        self.writer.text = 'Chào chủ nhân, chúc chủ nhân một ngày vui!'
+        result = self.fire('clean_test')
+        self.assertEqual(result.status, 'delivering')
+        self.assertEqual(self.sent[-1], 'Chào mọi người, chúc mọi người một ngày vui!')
+
     def test_live_no_reply_never_sends(self):
         self.root.result=NoReply(reason='silent')
         result=self.fire('2')
@@ -102,12 +108,69 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotEqual(result.status,'delivering')
         self.assertEqual(self.sent,[])
 
-    def test_ja_setting_fail_closed(self):
+    def test_unsupported_language_setting_fail_closed(self):
         self.patcher.stop()
-        with patch('runtime.speech_contract.configured_speech_language',return_value='ja'):
-            result=self.fire('5')
-        self.assertEqual(result.status,'delivery_failed')
-        self.assertEqual(self.sent,[])
+        with patch('runtime.speech_contract.configured_speech_language', return_value='es'):
+            result = self.fire('5')
+        self.assertEqual(result.status, 'delivery_failed')
+        self.assertEqual(self.sent, [])
         self.patcher.start()
+
+    def test_ja_setting_allowed(self):
+        self.patcher.stop()
+        with patch('runtime.speech_contract.configured_speech_language', return_value='ja'):
+            result = self.fire('ja_ok')
+        self.assertEqual(result.status, 'delivering')
+        self.assertEqual(self.sent[-1], 'Xin chào mọi người!')
+        self.patcher.start()
+
+    def test_send_decision_to_body_defines_is_public_live(self):
+        import logging
+        from runtime.public_output_runtime import PublicOutputRuntimeMixin
+
+        class MiniDecision:
+            def __init__(self, text, scope):
+                self.text = text
+                self.should_speak = False
+                self.confidence = 0.8
+                self.performance_context = {'audience_scope': scope}
+            def to_payload(self):
+                return {'text': self.text, 'should_speak': self.should_speak, 'emotion': 'neutral'}
+
+        class MiniHost(PublicOutputRuntimeMixin):
+            def __init__(self):
+                self.logger = logging.getLogger('test.public_output')
+                self.ai_runtime_enabled = False
+                self.subconscious_runtime_enabled = False
+                self.observability = None
+                self.sent_json = []
+                self.panel_sent = 0
+                self.public_turns = 0
+                self.transport = SimpleNamespace(
+                    send_json=lambda data: self.sent_json.append(data),
+                    send_panel_state=lambda data: setattr(self, 'panel_sent', self.panel_sent + 1) or 'pkt',
+                )
+            def _stage_channel_blocked(self, ch): return False
+            def _build_body_bias_payload(self): return {}
+            def _private_mind_digest_for_payload(self): return {'secret': 'PRIVATE_MIND'}
+            def _private_life_digest_for_payload(self): return {'secret': 'PRIVATE_LIFE'}
+            def _build_emotion_debug_payload(self): return {}
+            def _build_depth_v2_block(self, **kw): return {}
+            def _get_runtime_provider(self, name): return None
+            def _record_public_turn(self, decision, **kw): self.public_turns += 1
+
+        host = MiniHost()
+        with patch('runtime.public_output_runtime.sync_text_with_tts_enabled', return_value=False):
+            ok_live = host._send_decision_to_body(MiniDecision('Chào live', 'public_live'), channel='autonomous')
+            self.assertTrue(ok_live)
+            self.assertEqual(host.panel_sent, 0)
+            self.assertEqual(host.public_turns, 0)
+            self.assertEqual(len(host.sent_json), 1)
+
+            ok_private = host._send_decision_to_body(MiniDecision('Chào chủ', 'private_owner'), channel='chat')
+            self.assertTrue(ok_private)
+            self.assertEqual(host.panel_sent, 1)
+            self.assertEqual(host.public_turns, 1)
+            self.assertEqual(len(host.sent_json), 2)
 
 if __name__=='__main__':unittest.main()

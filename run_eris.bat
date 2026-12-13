@@ -17,6 +17,7 @@ set "XDG_CACHE_HOME=%~dp0.cache"
 set "ERIS_AGENT_SERVICE_DISCOVERY=%~dp0.eris_state\agent_service.json"
 set "ERIS_HOME=%~dp0.eris_home"
 set "ERIS_STATE_DIR=%~dp0.eris_state"
+set "ERIS_LIVE_ENABLED=1"
 
 if not exist "%~dp0config\secrets.json" (
     echo [SETUP] Missing config\secrets.json.

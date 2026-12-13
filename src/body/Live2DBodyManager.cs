@@ -207,7 +207,7 @@ public sealed class Live2DBodyManager
 			return envModel;
 
 		string value = string.IsNullOrWhiteSpace(path)
-			? "src/assets/live2d/infj/infj.model3.json"
+			? "src/assets/live2d/eris_witch/eris_witch.model3.json"
 			: path.Trim();
 		if (Path.IsPathRooted(value) && File.Exists(value))
 			return value;
@@ -218,10 +218,12 @@ public sealed class Live2DBodyManager
 
 		string[] candidates = new[]
 		{
-			Path.Combine(root, "src", "assets", "live2d", "infj", "infj.model3.json"),
-			Path.Combine(root, "asset", "live2d", "infj", "infj.model3.json"),
-			Path.Combine(root, "assets", "live2d", "infj", "infj.model3.json"),
+			Path.Combine(root, "src", "assets", "live2d", "eris_witch", "eris_witch.model3.json"),
+			Path.Combine(root, "asset", "live2d", "eris_witch", "eris_witch.model3.json"),
+			Path.Combine(root, "assets", "live2d", "eris_witch", "eris_witch.model3.json"),
 			Path.Combine(GetProjectRoot(), value.Replace('/', Path.DirectorySeparatorChar)),
+			Path.Combine(GetProjectRoot(), "src", "assets", "live2d", "eris_witch", "eris_witch.model3.json"),
+			Path.Combine(root, "src", "assets", "live2d", "infj", "infj.model3.json"),
 			Path.Combine(GetProjectRoot(), "src", "assets", "live2d", "infj", "infj.model3.json")
 		};
 		foreach (string candidate in candidates)

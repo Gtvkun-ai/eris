@@ -8,11 +8,19 @@ using System.Threading;
 
 public partial class UdpListener
 {
+    private Button _contextLiveStudioButton;
+
     // P4: 1 portal same-origin dùng token sẵn có. Không mở public HTTP port.
     // HTTP worker không đụng PacketPeerUdp; queue được drain trên Godot main thread.
     private readonly ConcurrentQueue<string> _liveStudioOutbox = new();
     private string _liveStudioSnapshot = "{\"active\":false,\"online\":false,\"message\":\"Chưa nhận trạng thái từ Cortex\"}";
     private long _liveStudioLastPollTicks;
+
+    private void OpenLiveStudioPortal()
+    {
+        CloseCharacterContextMenu();
+        OpenRichChatPortal("live.html");
+    }
 
     private void RequestLiveStudioStatus()
     {
@@ -42,14 +50,31 @@ public partial class UdpListener
         string room = ReadText(root, "room", 40);
         string scenario = ReadText(root, "scenario", 25);
         string comment = ReadText(root, "comment", 300);
+        string eventKind = ReadText(root, "event_kind", 16);
+        string viewer = ReadText(root, "viewer", 40);
+        string giftId = ReadText(root, "gift_id", 40);
+        int count = 1;
+        if (root.TryGetProperty("count", out var cntProp) && cntProp.ValueKind == JsonValueKind.Number && cntProp.TryGetInt32(out int parsedCount))
+            count = Math.Clamp(parsedCount, 1, 999);
+        int burst = 1;
+        if (root.TryGetProperty("burst", out var burstProp) && burstProp.ValueKind == JsonValueKind.Number && burstProp.TryGetInt32(out int parsedBurst))
+            burst = Math.Clamp(parsedBurst, 1, 50);
+        bool streaking = root.TryGetProperty("streaking", out var streakProp) && streakProp.ValueKind == JsonValueKind.True;
         if (action == "start_live" && (room.Length < 2 || room.Length > 33 ||
             !room.TrimStart('@').All(c => char.IsAsciiLetterOrDigit(c) || c == '.' || c == '_'))) return false;
-        if (action == "simulate" && !new[] { "conversation", "crowd", "gifts", "support", "injection", "custom" }.Contains(scenario))
+        if (action == "simulate" && !new[] { "conversation", "crowd", "chaos", "gifts", "support", "injection", "custom" }.Contains(scenario))
             return false;
-        if (action == "simulate" && scenario == "custom" && string.IsNullOrWhiteSpace(comment)) return false;
+        if (action == "simulate" && scenario == "custom")
+        {
+            if (string.IsNullOrEmpty(eventKind)) eventKind = "comment";
+            if (!new[] { "comment", "gift", "like", "follow" }.Contains(eventKind)) return false;
+            if (eventKind == "comment" && string.IsNullOrWhiteSpace(comment)) return false;
+            if (eventKind == "gift" && string.IsNullOrWhiteSpace(giftId)) giftId = "rose";
+        }
         if (_liveStudioOutbox.Count >= 8) return false;
         _liveStudioOutbox.Enqueue(JsonSerializer.Serialize(new {
             type = "live_control", action, request_id = requestId, room, scenario, comment,
+            event_kind = eventKind, viewer, gift_id = giftId, count, burst, streaking,
         }));
         return true;
     }

@@ -69,6 +69,37 @@ class LiveStudioControlTests(unittest.TestCase):
         no = self.command('simulate', scenario='custom', comment='')
         self.assertFalse(no['ok'])
 
+    def test_npc_chaos_and_custom_gift_burst(self):
+        self.command('start_simulator')
+        chaos = self.command('simulate', scenario='chaos')
+        self.assertTrue(chaos['ok'])
+        self.assertGreaterEqual(chaos['accepted_events'], 24)
+        self.runtime.intake.drain()
+
+        burst = self.command('simulate', scenario='custom', event_kind='comment',
+                             viewer='npc_spam', comment='múa đi eris', burst=20)
+        self.assertTrue(burst['ok'])
+        self.assertEqual(burst['accepted_events'], 20)
+        events = self.runtime.intake.drain()
+        self.assertEqual(len(events), 20)
+        self.assertEqual(events[0].viewer_name, 'npc_spam_1')
+
+        gift = self.command('simulate', scenario='custom', event_kind='gift',
+                            viewer='dai_gia', gift_id='galaxy', count=50, streaking=True)
+        self.assertTrue(gift['ok'])
+        gift_events = self.runtime.intake.drain()
+        batch = self.runtime.batcher.build(gift_events)
+        self.assertEqual(batch.gifts, ({'viewer': 'dai_gia', 'gift': 'galaxy', 'count': 50},))
+
+        like = self.command('simulate', scenario='custom', event_kind='like',
+                            viewer='fan_cung', count=100, burst=2)
+        self.assertTrue(like['ok'])
+        self.assertEqual(like['accepted_events'], 2)
+        follow = self.command('simulate', scenario='custom', event_kind='follow',
+                              viewer='nguoi_moi', burst=3)
+        self.assertTrue(follow['ok'])
+        self.assertEqual(follow['accepted_events'], 3)
+
     def test_errors_are_nacks_not_fake_success(self):
         self.assertFalse(self.command('start_live', room='invalid/path')['ok'])
         self.assertFalse(self.command('simulate', scenario='support')['ok'])
@@ -99,13 +130,17 @@ class LiveStudioControlTests(unittest.TestCase):
         self.assertEqual(check['validation']['total'],5)
         self.assertEqual(live_studio_status(self.host)['validation']['passed'], 5)
 
-    def test_language_guard_rejects_live_without_start(self):
+    def test_language_guard_rejects_unsupported_language_without_start(self):
         self.speech.stop()
-        with patch('runtime.speech_contract.configured_speech_language',return_value='ja'):
+        with patch('runtime.speech_contract.configured_speech_language', return_value='de'):
             got = self.command('start_simulator')
             self.assertFalse(got['ok'])
             self.assertFalse(self.runtime.lifecycle.snapshot()[2])
         self.speech.start()
+
+    def test_switch_tts_language(self):
+        self.assertTrue(self.command('switch_tts_ja')['ok'])
+        self.assertTrue(self.command('switch_tts_vi')['ok'])
 
     def test_disabled_runtime_rejects_start_but_supports_probe(self):
         self.runtime.enabled=False

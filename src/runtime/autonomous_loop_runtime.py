@@ -188,6 +188,10 @@ class AutonomousLoopRuntimeMixin:
 
     def _run_loop_iteration(self) -> bool:
         """Đường autonomous production duy nhất: Architecture C + semantic_frame.v1."""
+        live = getattr(self, "eris_live", None)
+        if live is not None and getattr(live, "is_active", False):
+            return True
+
         orchestrator = getattr(self, "ai_autonomous_orchestrator", None)
         if not bool(getattr(self, "ai_runtime_enabled", False)) or orchestrator is None:
             self.logger.error(

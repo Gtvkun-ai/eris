@@ -1252,6 +1252,12 @@ class AIAutonomousOrchestrator:
 
     def run_iteration(self) -> bool:
         """Run one mechanical opportunity through the V12 conversation authority."""
+        host = self.host
+        live = getattr(host, "eris_live", None)
+        if live is not None and getattr(live, "is_active", False):
+            # Khi đang livestream TikTok (public_live), Eris đóng vai Idol/VTuber giao lưu khán giả.
+            # TUYỆT ĐỐI KHÔNG kích hoạt autonomous_signal soi màn hình máy tính hay nói chuyện cá nhân của user!
+            return bool(getattr(host, "running", True))
 
         from runtime.conversation.bootstrap import ensure_conversation_kernel
 

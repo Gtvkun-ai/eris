@@ -1957,6 +1957,13 @@ public partial class UdpListener : Node2D
 				container.AddChild(_contextLearningCanvasButton);
 				container.MoveChild(_contextLearningCanvasButton, Mathf.Max(0, _contextCloseButton.GetIndex()));
 			}
+			if (_contextLiveStudioButton == null)
+			{
+				_contextLiveStudioButton = new Button { Name = "LiveStudioButton" };
+				_contextLiveStudioButton.Pressed += OpenLiveStudioPortal;
+				container.AddChild(_contextLiveStudioButton);
+				container.MoveChild(_contextLiveStudioButton, Mathf.Max(0, _contextCloseButton.GetIndex()));
+			}
 			if (_contextSettingsButton == null)
 			{
 				_contextSettingsButton = new Button { Name = "SettingsButton" };
@@ -1984,6 +1991,7 @@ public partial class UdpListener : Node2D
 		ConfigureContextMenuButton(_contextMemoryButton, "ERIS nhớ gì về bạn", "res://asset/Resource/emotion.png");
 		ConfigureContextMenuButton(_contextCapabilityButton, "Eris hiểu bạn", "res://asset/Resource/emotion.png");
 		ConfigureContextMenuButton(_contextLearningCanvasButton, "Learning Canvas (web) · Java DI", "res://asset/Resource/chat.png");
+		ConfigureContextMenuButton(_contextLiveStudioButton, "TikTok Live Studio", "res://asset/Resource/chat.png");
 		ConfigureContextMenuButton(_contextSettingsButton, "Cài đặt", "res://asset/Resource/emotion.png");
 		ConfigureContextMenuButton(_contextExitButton, "Thoát ERIS", "res://asset/Resource/exit.png");
 		ConfigureContextMenuButton(_contextCloseButton, "Đóng", "res://asset/Resource/exit.png");

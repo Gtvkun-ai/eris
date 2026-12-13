@@ -22,6 +22,7 @@ class GazeSample:
     head_x_degrees: float
     left_eye_open_scale: float = 1.0
     right_eye_open_scale: float = 1.0
+    head_y_degrees: float = 0.0
 
 
 def _soft_axis(value: float, *, dead_zone: float = 0.075) -> float:
@@ -107,6 +108,7 @@ class GazeController:
             head_x = self._x * self.head_follow_left_degrees
         else:
             head_x = self._x * self.head_follow_right_degrees
+        head_y = self._y * min(8.0, max(self.head_follow_left_degrees, self.head_follow_right_degrees) * 0.9)
 
         # Liếc xa và nhìn xuống làm mí khép rất nhẹ. Renderer nhân hệ số này
         # với giá trị auto-blink hiện tại, nên chớp mắt vẫn đóng được hoàn toàn.
@@ -122,4 +124,5 @@ class GazeController:
             head_x_degrees=head_x,
             left_eye_open_scale=eye_open_scale,
             right_eye_open_scale=eye_open_scale,
+            head_y_degrees=head_y,
         )

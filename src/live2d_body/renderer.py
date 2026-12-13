@@ -321,14 +321,45 @@ class Live2DRenderer:
         # Add/Multiply expressions must never reuse their own previous-frame result.
         parameters = {
             "ParamEyeLOpen": 1.0, "ParamEyeROpen": 1.0,
+            "ParamEyeLSmile": 0.0, "ParamEyeRSmile": 0.0,
             "ParamBrowLAngle": 0.0, "ParamBrowRAngle": 0.0,
+            "ParamBrowLY": 0.0, "ParamBrowLForm": 0.0,
             "ParamMouthForm": 0.0,
             "ParamErisMouthCornerL": 0.0, "ParamErisMouthCornerR": 0.0,
             "ParamErisLipPress": 0.0, "ParamErisTongue": 0.0,
+            "Param20": 0.0, "Param21": 0.0,
+            "Param45": 0.0, "Param46": 0.0, "Param47": 0.0, "Param48": 0.0,
+            "Param49": 0.0, "Param50": 0.0, "Param51": 0.0, "Param52": 0.0,
+            "Param67": 0.0, "Param68": 0.0, "Param69": 0.0,
             **snapshot.parameters,
         }
-        parameters["ParamAngleX"] = parameters.get("ParamAngleX", 0.0) + gaze.head_x_degrees + sway["angle_x"]
-        parameters["ParamAngleZ"] = parameters.get("ParamAngleZ", 0.0) + sway["angle_z"]
+        # Map procedural brow angles to standard Cubism brow channels when a rig
+        # exposes ParamBrowLY/ParamBrowLForm instead of ParamBrowLAngle/RAngle.
+        if (
+            "ParamBrowLAngle" not in self.available_parameters
+            and "ParamBrowLY" in self.available_parameters
+            and "ParamBrowLY" not in snapshot.parameters
+        ):
+            brow_avg = 0.5 * (
+                float(snapshot.parameters.get("ParamBrowLAngle", 0.0))
+                + float(snapshot.parameters.get("ParamBrowRAngle", 0.0))
+            )
+            parameters["ParamBrowLY"] = brow_avg * 0.65
+            if "ParamBrowLForm" in self.available_parameters and "ParamBrowLForm" not in snapshot.parameters:
+                parameters["ParamBrowLForm"] = brow_avg * 0.45
+
+        angle_x = parameters.get("ParamAngleX", 0.0) + gaze.head_x_degrees + sway["angle_x"]
+        angle_y = parameters.get("ParamAngleY", 0.0) + gaze.head_y_degrees + sway["angle_y"]
+        angle_z = parameters.get("ParamAngleZ", 0.0) + sway["angle_z"]
+        parameters["ParamAngleX"] = angle_x
+        parameters["ParamAngleY"] = angle_y
+        parameters["ParamAngleZ"] = angle_z
+        if "ParamBodyAngleX" in self.available_parameters and "ParamBodyAngleX" not in snapshot.parameters:
+            parameters["ParamBodyAngleX"] = angle_x * 0.34 + sway["body_x"]
+        if "ParamBodyAngleY" in self.available_parameters and "ParamBodyAngleY" not in snapshot.parameters:
+            parameters["ParamBodyAngleY"] = angle_y * 0.28 + sway["body_y"]
+        if "ParamBodyAngleZ" in self.available_parameters and "ParamBodyAngleZ" not in snapshot.parameters:
+            parameters["ParamBodyAngleZ"] = angle_z * 0.30 + sway["body_z"]
         for parameter_id, value in parameters.items():
             if parameter_id in self.available_parameters:
                 model.SetParameterValue(parameter_id, INFJ_PARAMETER_PROFILE.sanitize(parameter_id, float(value)))
@@ -347,6 +378,11 @@ class Live2DRenderer:
         )
         if "ParamMouthOpenY" in self.available_parameters:
             model.SetParameterValue("ParamMouthOpenY", opening)
+        if snapshot.speaking and "Param50" in self.available_parameters:
+            model.SetParameterValue("Param50", max(0.0, min(1.0, opening * 0.35)))
+        if snapshot.speaking and "Param49" in self.available_parameters and opening > 0.02:
+            widen = (float(snapshot.mouth_shape) - 0.5) * 0.55 * min(1.0, opening / 0.25)
+            model.SetParameterValue("Param49", max(-1.0, min(1.0, widen)))
         if self._asset_playback.jaw_linked_tongue:
             if "ParamErisMouthCornerL" in self.available_parameters:
                 # This ID is now the mouth shape axis, rather than an expression's
@@ -421,9 +457,9 @@ class Live2DRenderer:
             "eyeballyr": gaze.right_y + vertical_bias,
         }
         if "ParamEyeBallX" in self.available_parameters:
-            eye_values["ParamEyeBallX"] = gaze.left_x
+            eye_values["ParamEyeBallX"] = gaze.left_x + screen_bias_x
         if "ParamEyeBallY" in self.available_parameters:
-            eye_values["ParamEyeBallY"] = gaze.left_y
+            eye_values["ParamEyeBallY"] = gaze.left_y + vertical_bias
         for parameter_id, value in eye_values.items():
             if parameter_id in self.available_parameters:
                 model.SetParameterValue(
@@ -490,11 +526,16 @@ class Live2DRenderer:
             item in self.available_parameters
             for item in ("eyeballxl", "eyeballxr", "eyebally", "eyeballyr")
         )
+        head_axes = "/".join(
+            axis
+            for axis, pid in (("X", "ParamAngleX"), ("Y", "ParamAngleY"), ("Z", "ParamAngleZ"))
+            if pid in self.available_parameters
+        ) or "partial"
         print(
             "[Live2D] Model profile: "
             f"parameters={len(self.available_parameters)} "
-            f"head={'X/Z' if {'ParamAngleX', 'ParamAngleZ'} <= self.available_parameters else 'partial'} "
-            f"eyes={'custom mirrored pair' if custom_eye else 'standard/partial'} "
+            f"head={head_axes} "
+            f"eyes={'custom mirrored pair' if custom_eye else ('standard' if {'ParamEyeBallX', 'ParamEyeBallY'} <= self.available_parameters else 'partial')} "
             f"mouth={'yes' if 'ParamMouthOpenY' in self.available_parameters else 'no'} "
             f"physics={'yes' if isinstance(refs, dict) and bool(refs.get('Physics')) else 'no'} "
             f"expressions={len(expressions) if isinstance(expressions, list) else 0} "
@@ -942,7 +983,23 @@ class Live2DRenderer:
             + math.sin(2 * math.pi * 0.13 * t + 2.3) * 0.3
         ) * amp
 
-        return {"angle_z": z, "angle_x": x}
+        # --- AngleY & Body: chuyển động thở/đung đưa nhẹ cho rig full 3 trục ---
+        y = (
+            math.sin(2 * math.pi * 0.14 * t + 0.4) * 0.75
+            + math.sin(2 * math.pi * 0.09 * t + 1.9) * 0.30
+        ) * amp
+        body_x = math.sin(2 * math.pi * 0.08 * t + 1.4) * 0.9 * amp
+        body_y = math.sin(2 * math.pi * 0.15 * t + 0.2) * 0.6 * amp
+        body_z = math.sin(2 * math.pi * 0.12 * t + 2.1) * 0.65 * amp
+
+        return {
+            "angle_z": z,
+            "angle_x": x,
+            "angle_y": y,
+            "body_x": body_x,
+            "body_y": body_y,
+            "body_z": body_z,
+        }
 
 
 def run_renderer(config: Live2DBodyConfig) -> None:

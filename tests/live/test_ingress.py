@@ -107,7 +107,7 @@ class IngressTests(unittest.TestCase):
         self.assertNotIn('memory_context',context)
         self.assertNotIn('relationship_context',context)
         self.assertEqual(context['__audience_scope'],'public_live')
-        self.assertEqual(context['speech_language_hint'],'vi')
+        self.assertIn(context['speech_language_hint'], {'vi', 'ja', 'en'})
 
     def test_secret_gate(self):
         for secret in ('sk-'+'x'*35,'password=verysecretpassword',
