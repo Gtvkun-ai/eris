@@ -100,6 +100,18 @@
       {
         "Name": "teehee_right",
         "File": "expressions/teehee_right.exp3.json"
+      },
+      {
+        "Name": "heart_eyes",
+        "File": "expressions/heart_eyes.exp3.json"
+      },
+      {
+        "Name": "star_eyes",
+        "File": "expressions/star_eyes.exp3.json"
+      },
+      {
+        "Name": "angry_pout",
+        "File": "expressions/angry_pout.exp3.json"
       }
     ],
     "Motions": {

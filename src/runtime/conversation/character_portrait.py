@@ -145,10 +145,31 @@ def build_character_portrait(
     add("integrity", "source_rules", "Những cảm nhận, niềm tin và tự diễn giải của Eris có thể sai; state hiện tại không chứng minh một sự kiện ngoài đời. Không tự tạo lịch sử hay lời user.", priority=0, required=True, origin="projection_contract")
     if affect is not None:
         # Sample AffectiveVoiceState ở ContextAssembler đúng MỘT lần.
-        mood = ", ".join(f"{key}={_number(getattr(affect, key, 0)):.2f}" for key in (
-            "irritation", "delight", "sadness", "anxiety", "playfulness", "curiosity", "tenderness", "fatigue"
-        ))
-        add("current_affect", "current_affect", "Cảm xúc NGAY LÚC NÀY (khác xu hướng tính cách): " + mood,
+        mood_map = {
+            key: _number(getattr(affect, key, 0))
+            for key in (
+                "irritation", "delight", "sadness", "anxiety", "playfulness",
+                "curiosity", "tenderness", "fatigue", "mischief", "embarrassment",
+            )
+        }
+        # Nếu affect object không có mischief/embarrassment, lấy bổ sung từ personality.mood.
+        p_mood = getattr(personality, "mood", None) if personality is not None else None
+        if isinstance(p_mood, Mapping):
+            for extra_key in ("mischief", "embarrassment"):
+                if mood_map[extra_key] == 0.0 and extra_key in p_mood:
+                    mood_map[extra_key] = _number(p_mood.get(extra_key, 0))
+        mood = ", ".join(f"{key}={val:.2f}" for key, val in mood_map.items())
+        cues: list[str] = []
+        if mood_map["mischief"] >= 0.45 or mood_map["playfulness"] >= 0.60:
+            cues.append("đang có hứng trêu/ranh mãnh")
+        if mood_map["delight"] >= 0.45 and mood_map["curiosity"] >= 0.55:
+            cues.append("hào hứng/tò mò sáng mắt")
+        if mood_map["embarrassment"] >= 0.35:
+            cues.append("hơi ngại nhưng giữ vẻ tỉnh")
+        if mood_map["irritation"] >= 0.40:
+            cues.append("hơi bực/dỗi ngầm")
+        cue_note = f" | Sắc thái nổi bật: {'; '.join(cues)}." if cues else ""
+        add("current_affect", "current_affect", "Cảm xúc NGAY LÚC NÀY (khác xu hướng tính cách): " + mood + cue_note,
             priority=5, required=True, scope="current_turn")
 
     conflict = getattr(identity, "active_conflict", None)

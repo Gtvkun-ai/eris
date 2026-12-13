@@ -264,6 +264,9 @@ _EMOTION_TARGETS: dict[str, ExpressionTarget] = {
         mouth_corner_r=0.12,
         tongue=1.0,
     ),
+    "heart_eyes": ExpressionTarget(mouth_form=0.55, cheek=0.85, mouth_corner_l=0.35, mouth_corner_r=0.35),
+    "star_eyes": ExpressionTarget(mouth_form=0.65, brow_left=0.35, brow_right=0.35, eye_open_left=1.0, eye_open_right=1.0),
+    "angry_pout": ExpressionTarget(mouth_form=-0.35, brow_left=-0.65, brow_right=-0.65, lip_press=0.35, angle_z=-1.5),
 }
 
 _EMOTION_ALIASES = {
@@ -295,6 +298,12 @@ _EMOTION_ALIASES = {
     "playful_teehee": "teehee",
     "yandere_warning": "yan_warning",
     "lazy_stare": "lazy_deadpan",
+    "love_eyes": "heart_eyes",
+    "infatuated": "heart_eyes",
+    "sparkle_eyes": "star_eyes",
+    "excited_star": "star_eyes",
+    "pout_angry": "angry_pout",
+    "huff": "angry_pout",
 }
 
 # Preserve asset names so native playback can select exact expressions.

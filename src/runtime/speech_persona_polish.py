@@ -57,6 +57,7 @@ class SpeechPersonaPolicy:
             "technical": "Keep technical clarity dominant and preserve the source affect; do not add friendliness as compensation.",
             "boundary": "Keep the boundary firm and preserve its current emotional temperature; respect does not require warmth.",
             "dry": "Keep the dry edge at the current intensity; do not add a warm underlay or artificial coldness.",
+            "mischievous": "Keep the playful, witty, mischievous teasing edge crisp and lively (casual natural Japanese like でしょ？, じゃない？, へぇ〜 where natural); do NOT soften it into polite ですね.",
             "soft": "The live delivery state is explicitly soft/playful here; preserve that softness without exaggerating it.",
         }.get(self.mode, "Preserve the source emotional temperature; do not normalize it toward warm, cold, calm, cute, or restrained.")
 
@@ -180,8 +181,8 @@ def _signature_ending_policy(
     if not enabled or ending not in {"desu_ne"} or not clean:
         return "off", False, 0.0
 
-    # Câu hỏi và các mode cần độ chính xác/sắc nét không bị catchphrase chen vào.
-    if re.search(r"[?？]\s*$", clean) or mode in {"technical", "boundary"}:
+    # Câu hỏi và các mode cần độ chính xác/sắc nét/tinh nghịch không bị catchphrase ``ですね`` chen vào.
+    if re.search(r"[?？]\s*$", clean) or mode in {"technical", "boundary", "mischievous"}:
         return ending, False, 0.0
 
     if mode == "soft":
@@ -249,6 +250,14 @@ def resolve_speech_persona_policy(
         mode = "dry"
         warmth = min(warmth, 0.12)
         cuteness = min(cuteness, 0.04)
+    elif style in {
+        "teasing", "teehee", "mischievous_tease", "playful", "pout_tease",
+        "warm_playful", "lively_curious", "smirk_minor", "smirk_disdain",
+        "cat_mouth", "star_eyes", "heart_eyes", "angry_pout",
+    }:
+        mode = "mischievous"
+        warmth = min(0.42, max(warmth, 0.24))
+        cuteness = min(0.24, max(cuteness, 0.12))
     elif style in {"soft_tease", "gentle", "warm", "warm_soft", "curious_soft"}:
         mode = "soft"
         warmth = min(0.48, max(warmth, 0.22))

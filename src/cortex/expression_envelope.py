@@ -74,21 +74,21 @@ class ExpressionEnvelope:
         - riêng tư + ấm + ít đe dọa → nâng dần về ~0.70
         - đang quan sát xa → siết về 0.48
         """
-        base = 0.52
+        base = 0.62
         if self.identity_reduction:
             return 0.30
-        if self.private and self.warmth >= 0.45 and self.threat <= 0.30:
-            lift = min(0.18, (self.warmth - 0.45) * 0.5 + 0.08)
-            return max(base, min(0.70, base + lift - self.threat * 0.20))
+        if self.private and self.warmth >= 0.40 and self.threat <= 0.32:
+            lift = min(0.22, (self.warmth - 0.40) * 0.5 + 0.10)
+            return max(base, min(0.84, base + lift - self.threat * 0.20))
         return base
 
     def suppression_floor(self) -> float:
-        """Sàn suppression động (thay hằng số 0.48 cũ)."""
+        """Sàn suppression động (nới nhẹ để hợp cá tính ranh mãnh/tinh nghịch)."""
         if self.identity_reduction:
             return 0.52
-        if self.private and self.warmth >= 0.45 and self.threat <= 0.30:
-            return 0.40
-        return 0.48
+        if self.private and self.warmth >= 0.40 and self.threat <= 0.32:
+            return 0.28
+        return 0.36
 
     def warmth_relief(self) -> float:
         """Lượng hạ suppression nhờ ấm (van ấm cũ của Lever B/C).
@@ -115,7 +115,7 @@ class ExpressionEnvelope:
         """
         if self.identity_reduction:
             return 0.78  # bị coi như tool → khép lại, nền kìm cao.
-        return max(0.42, min(0.80, 0.78 - self.expressiveness * 0.36))
+        return max(0.28, min(0.68, 0.66 - self.expressiveness * 0.38))
 
     def to_debug(self) -> str:
         return (
@@ -164,13 +164,13 @@ class ExpressionEnvelope:
 
         # expressiveness: mức sẵn sàng lộ, bị kéo xuống bởi kìm nén/mệt/đe dọa.
         expressiveness = _clamp(
-            0.30
-            + warmth * 0.40
+            0.44
+            + warmth * 0.38
             + social_energy * 0.18
             + arousal * 0.10
-            - restraint * 0.30
-            - fatigue * 0.20
-            - threat * 0.28
+            - restraint * 0.28
+            - fatigue * 0.18
+            - threat * 0.26
         )
         if identity_reduction:
             expressiveness = min(expressiveness, 0.28)

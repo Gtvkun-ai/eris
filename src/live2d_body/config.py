@@ -104,9 +104,9 @@ class Live2DBodyConfig:
     eye_strength_y: float = 0.30
     eye_right_x_sign: float = -1.0
     eye_inner_ratio: float = 0.82
-    head_follow_degrees: float = 2.4
-    head_follow_left_degrees: float = 4.8
-    head_follow_right_degrees: float = 4.8
+    head_follow_degrees: float = 4.2
+    head_follow_left_degrees: float = 7.5
+    head_follow_right_degrees: float = 7.5
     face_anchor_y: float = 0.17
     z_order_sync: bool = True
 

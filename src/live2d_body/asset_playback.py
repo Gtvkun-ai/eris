@@ -31,6 +31,9 @@ EXPRESSION_ALIASES = {
     "teehee_right": "teehee_right",
     "yan_warning": "yan_warning", "yandere_warning": "yan_warning",
     "lazy_deadpan": "lazy_deadpan", "lazy_stare": "lazy_deadpan",
+    "heart_eyes": "heart_eyes", "love_eyes": "heart_eyes", "infatuated": "heart_eyes",
+    "star_eyes": "star_eyes", "sparkle_eyes": "star_eyes", "excited_star": "star_eyes",
+    "angry_pout": "angry_pout", "pout_angry": "angry_pout", "huff": "angry_pout",
 }
 
 MOTION_ALIASES = {

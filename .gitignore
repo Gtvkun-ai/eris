@@ -24,6 +24,7 @@ dist/
 node_modules/
 *.tsbuildinfo
 *.egg-info/
+/Eris.exe
 /ErisManager.exe
 /ErisSetup.exe
 *.vsix

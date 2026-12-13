@@ -51,6 +51,7 @@ public partial class UdpListener : Node2D
 	private LineEdit _settingsModelInput;
 	private LineEdit _settingsBaseUrlInput;
 	private OptionButton _settingsVoiceSelect;
+	private OptionButton _settingsOverviewLanguageSelect;
 	private OptionButton _settingsLanguageSelect;
 	private OptionButton _settingsQualitySelect;
 	private HSlider _settingsTtsVolumeSlider;
@@ -563,8 +564,8 @@ public partial class UdpListener : Node2D
 		tts.Size = new Vector2(180f, 24f);
 		parent.AddChild(tts);
 
-		_settingsLanguageSelect = AddSettingsSpeechLanguageRow(parent, 78f);
-		_settingsLanguageSelect.ItemSelected += _ => ApplyLiveTtsSettingsFromPanel("ngôn ngữ");
+		_settingsOverviewLanguageSelect = AddSettingsSpeechLanguageRow(parent, 78f);
+		_settingsOverviewLanguageSelect.ItemSelected += index => ApplyLiveSpeechLanguageSelection(_settingsOverviewLanguageSelect, (int)index);
 
 		_settingsTtsVolumeSlider = AddSettingsSliderRow(parent, 126f, "Âm lượng", 0d, 100d, 1d, _settingsTtsVolume * 100d,
 			v => $"{Mathf.RoundToInt((float)v)}%", out _settingsTtsVolumeValueLabel);
@@ -1692,7 +1693,7 @@ public partial class UdpListener : Node2D
 		_settingsLanguageSelect = AddSettingsSpeechLanguageRow(parent, 118f);
 		_settingsQualitySelect = AddSettingsOptionRow(parent, 158f, "Chất lượng", new[] { "balanced", "high" }, _settingsTtsQuality);
 		_settingsVoiceSelect.ItemSelected += _ => ApplyLiveTtsSettingsFromPanel("giọng");
-		_settingsLanguageSelect.ItemSelected += _ => ApplyLiveTtsSettingsFromPanel("ngôn ngữ");
+		_settingsLanguageSelect.ItemSelected += index => ApplyLiveSpeechLanguageSelection(_settingsLanguageSelect, (int)index);
 		_settingsQualitySelect.ItemSelected += _ => ApplyLiveTtsSettingsFromPanel("chất lượng");
 
 		var preview = CreateSettingsButton("▶ Nghe thử", RequestTtsPreview, primary: false);
@@ -2387,9 +2388,10 @@ public partial class UdpListener : Node2D
 
 	private void SaveSettingsState()
 	{
-		// Nút lưu chung chỉ sở hữu state cục bộ của Body. Runtime policy được
-		// áp dụng qua settings_update; credential/bootstrap có nút riêng ở Data.
+		// Nút lưu chung lưu state cục bộ của Body và đồng bộ luôn TTS sang Brain nếu đang chạy.
 		SaveSettingsState(true, writeSecrets: false);
+		if (_processes != null && _processes.IsVisionRunning)
+			SendTtsRuntimeSettingsUpdate();
 	}
 
 	private void SaveSettingsAndRestart()
@@ -2496,6 +2498,36 @@ public partial class UdpListener : Node2D
 		}
 
 		File.WriteAllLines(path, lines, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+	}
+
+	private void SyncLanguageSelectWidgets(string languageCode)
+	{
+		string normalized = NormalizeSettingsTtsLanguage(languageCode);
+		foreach (OptionButton select in new[] { _settingsOverviewLanguageSelect, _settingsLanguageSelect })
+		{
+			if (!GodotObject.IsInstanceValid(select))
+				continue;
+			for (int i = 0; i < select.ItemCount; i++)
+			{
+				if (select.GetItemMetadata(i).AsString() == normalized)
+				{
+					select.Select(i);
+					break;
+				}
+			}
+		}
+	}
+
+	private void ApplyLiveSpeechLanguageSelection(OptionButton source, int index)
+	{
+		if (GodotObject.IsInstanceValid(source) && index >= 0 && index < source.ItemCount)
+		{
+			string selected = source.GetItemMetadata(index).AsString();
+			if (!string.IsNullOrWhiteSpace(selected))
+				_settingsTtsLanguage = NormalizeSettingsTtsLanguage(selected);
+		}
+		SyncLanguageSelectWidgets(_settingsTtsLanguage);
+		ApplyLiveTtsSettingsFromPanel("ngôn ngữ");
 	}
 
 	private void ApplyLiveTtsSettingsFromPanel(string changedField)
@@ -2815,8 +2847,13 @@ public partial class UdpListener : Node2D
 			RemoteApiBaseUrl = _settingsBaseUrlInput.Text.Trim();
 		if (_settingsVoiceSelect != null && _settingsVoiceSelect.Selected >= 0)
 			_settingsTtsVoice = _settingsVoiceSelect.GetItemText(_settingsVoiceSelect.Selected);
-		if (_settingsLanguageSelect != null && _settingsLanguageSelect.Selected >= 0)
-			_settingsTtsLanguage = _settingsLanguageSelect.GetItemMetadata(_settingsLanguageSelect.Selected).AsString();
+		OptionButton activeLangSelect = GodotObject.IsInstanceValid(_settingsLanguageSelect) && _settingsLanguageSelect.IsVisibleInTree()
+			? _settingsLanguageSelect
+			: (GodotObject.IsInstanceValid(_settingsOverviewLanguageSelect) && _settingsOverviewLanguageSelect.IsVisibleInTree()
+				? _settingsOverviewLanguageSelect
+				: (GodotObject.IsInstanceValid(_settingsLanguageSelect) ? _settingsLanguageSelect : _settingsOverviewLanguageSelect));
+		if (GodotObject.IsInstanceValid(activeLangSelect) && activeLangSelect.Selected >= 0)
+			_settingsTtsLanguage = activeLangSelect.GetItemMetadata(activeLangSelect.Selected).AsString();
 		if (_settingsQualitySelect != null && _settingsQualitySelect.Selected >= 0)
 			_settingsTtsQuality = _settingsQualitySelect.GetItemText(_settingsQualitySelect.Selected);
 	}

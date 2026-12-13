@@ -168,8 +168,45 @@ class IdentityExpressionBridge:
                 -0.10,
             )
 
-        # Requested hint vẫn có trọng lượng. Bridge chỉ override khi state đủ rõ.
-        requested_score = 0.52 if requested != "neutral" else 0.26
+        # Eris Witch rich expressions: star_eyes (hào hứng/tò mò), heart_eyes (mê mẩn/ấm áp cao), angry_pout (dỗi phồng má)
+        delight = float(state.personality.mood.get("delight", 0.0) or 0.0)
+        mischief = float(state.personality.mood.get("mischief", 0.0) or 0.0)
+        if delight >= 0.52 and curiosity >= 0.58:
+            add(
+                0.56 + 0.24 * delight + 0.12 * curiosity,
+                "star_eyes",
+                "high_delight_and_curiosity_sparkle",
+                "lively_playful",
+                0.18,
+            )
+        if tenderness >= 0.56 and delight >= 0.46 and relation.closeness >= 0.45:
+            add(
+                0.55 + 0.24 * tenderness + 0.16 * delight,
+                "heart_eyes",
+                "strong_affection_and_delight",
+                "warm_playful",
+                0.14,
+            )
+        if 0.38 <= irritation < 0.62 and mischief >= 0.36 and cold_distance < 0.40:
+            add(
+                0.53 + 0.25 * irritation,
+                "angry_pout",
+                "playful_pout_irritation",
+                "punchy_tease",
+                0.08,
+            )
+
+        # Requested hint vẫn có trọng lượng. Đặc biệt các biểu cảm chủ lực của eris_witch
+        # do Root chủ động chọn theo câu đùa/ngữ cảnh cần được ưu tiên diễn đúng nhịp.
+        _EXPRESSIVE_HINTS = {
+            "teasing", "teehee", "teehee_right", "smirk_minor", "smirk_disdain",
+            "cat_mouth", "star_eyes", "heart_eyes", "angry_pout", "blush_affection",
+            "yan_warning", "lazy_deadpan", "wink_correct", "wink_correct_right",
+        }
+        if requested in _EXPRESSIVE_HINTS:
+            requested_score = 0.72
+        else:
+            requested_score = 0.52 if requested != "neutral" else 0.26
         add(requested_score, requested, "planner_or_main_hint")
 
         candidates.sort(key=lambda item: item[0], reverse=True)

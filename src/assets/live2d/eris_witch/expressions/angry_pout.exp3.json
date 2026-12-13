@@ -1,0 +1,42 @@
+{
+  "Type": "Live2D Expression",
+  "FadeInTime": 0.18,
+  "FadeOutTime": 0.24,
+  "Parameters": [
+    {
+      "Id": "Param67",
+      "Value": 30.0,
+      "Blend": "Add"
+    },
+    {
+      "Id": "Param21",
+      "Value": 0.65,
+      "Blend": "Add"
+    },
+    {
+      "Id": "Param48",
+      "Value": 0.45,
+      "Blend": "Add"
+    },
+    {
+      "Id": "ParamBrowLForm",
+      "Value": -0.85,
+      "Blend": "Add"
+    },
+    {
+      "Id": "ParamBrowLY",
+      "Value": -0.65,
+      "Blend": "Add"
+    },
+    {
+      "Id": "ParamBrowRForm",
+      "Value": -0.85,
+      "Blend": "Add"
+    },
+    {
+      "Id": "ParamBrowRY",
+      "Value": -0.65,
+      "Blend": "Add"
+    }
+  ]
+}
