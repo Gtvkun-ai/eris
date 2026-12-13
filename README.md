@@ -31,7 +31,7 @@
 8. [Ranh Giới Quyền Sở Hữu & Quy Tắc An Toàn (Invariants & Safety)](#-ranh-giới-quyền-sở-hữu--quy-tắc-an-toàn-invariants--safety)
 9. [Cấu Trúc Thư Mục Dự Án](#-cấu-trúc-thư-mục-dự-án)
 10. [Yêu Cầu Môi Trường & Cài Đặt](#-yêu-cầu-môi-trường--cài-đặt)
-11. [Khởi Chạy & Kiểm Thử](#-khởi-chạy--kiểm-thử)
+11. [Khởi Chạy, Kiểm Thử & Khắc Phục Sự Cố](#-khởi-chạy-kiểm-thử--khắc-phục-sự-cố)
 12. [Bản Đồ Tri Thức Kỹ Thuật (Knowledge Atlas)](#-bản-đồ-tri-thức-kỹ-thuật-knowledge-atlas)
 
 ---
@@ -231,13 +231,15 @@ eris/
 
 ## 💻 Yêu Cầu Môi Trường & Cài Đặt
 
-### 1. Yêu Cầu Hệ Thống
+### 1. Yêu Cầu Hệ Thống (Cài 1 Lần Duy Nhất)
 * **Hệ điều hành**: **Windows 10 / 11 (64-bit)** (bắt buộc do sử dụng Windows API: `msvcrt`, GDI, `CREATE_NO_WINDOW`, `tasklist`).
-* **Python**: **Python 3.12** (khuyến nghị `3.12.x`).
-* **.NET SDK**: **.NET 8.0 SDK** (dành cho phần Godot C# Live2D Body).
-* **Godot Engine**: Godot 4.x hỗ trợ .NET/C# (nếu chạy kèm giao diện nhân vật Live2D).
+* **Microsoft Visual C++ 2015–2022 Redistributable (x64)** *(bắt buộc)*: [Tải trực tiếp `vc_redist.x64.exe`](https://aka.ms/vs/17/release/vc_redist.x64.exe) — cần thiết để chạy Live2D, `miniaudio` và `sounddevice`.
+* **Python 3.12 (64-bit)** *(bắt buộc)*: Khuyến nghị `3.12.x`. ⚠️ Khi cài **phải tích chọn `Add python.exe to PATH`**.
+* **.NET Desktop Runtime 8.0 (x64)** *(bắt buộc để chạy `Eris.exe`)*: [Tải .NET 8.0 Desktop Runtime x64](https://dotnet.microsoft.com/en-us/download/dotnet/8.0).
+  * *Lưu ý:* Repo đã kèm sẵn bản build `Eris.exe` + `Eris.pck` + `data_Eris_windows_x86_64/`. Bạn **không cần** cài Godot Engine hay .NET SDK, trừ khi muốn tự sửa/build lại mã nguồn Godot C#.
+* **Docker Desktop (WSL2)** *(tùy chọn)*: Chỉ cần nếu sử dụng trọn bộ công cụ nội bộ (Whale2API + Gemini Vision).
 
-### 2. Các Bước Cài Đặt
+### 2. Các Bước Cài Đặt (Bản Clone Từ GitHub — Dùng API Key Chính Thức)
 
 ```powershell
 # 1. Clone repository
@@ -250,27 +252,43 @@ python -m venv .venv
 
 # 3. Nâng cấp pip và cài đặt dependencies
 python -m pip install --upgrade pip
-pip install -r requirements-dev.txt
+pip install -r requirements.txt
+# (Nếu muốn chạy pytest / ruff, cài thêm: pip install -r requirements-dev.txt)
 
-# 4. (Tùy chọn) Cài đặt asset Live2D Body
+# 4. (Tùy chọn) Cài thư viện chạy thân thể Live2D (live2d-py, glfw)
 .\install_live2d_body.bat
+
+# 5. Tạo file cấu hình cục bộ từ bản mẫu
+Copy-Item .env.example .env
+.\setup_secrets.bat
 ```
 
+### 3. Cấu Hình API Key Tối Thiểu
+
+Mở `config/secrets.json` (tự mở bằng Notepad sau bước `.\setup_secrets.bat`) và `.env` để điền key:
+
+| Thành phần | Biến / Trường cần điền | Ghi chú |
+| :--- | :--- | :--- |
+| **Não bộ chính (Bắt buộc)** | `DEEPSEEK_API_KEY` và `ERIS_REMOTE_API_KEY` (trong `config/secrets.json`) | Bản mẫu trên GitHub mặc định trỏ tới DeepSeek API chính thức (`https://api.deepseek.com/v1`, model `deepseek-chat`, `ERIS_DS2API_ENABLED=0`). |
+| **Giọng nói (TTS)** | `ERIS_TTS_PROVIDER=edge` (mặc định trong `.env.example`) | Dùng Microsoft Edge TTS miễn phí, không cần key. Nếu muốn giọng ElevenLabs, đổi sang `elevenlabs` và điền `ELEVENLABS_API_KEY` + `ERIS_ELEVENLABS_VOICE_ID`. |
+| **Nhận thức màn hình (Tùy chọn)** | `GEMINI_API_KEY` (trong `config/secrets.json`) | Dùng cho phân tích hình ảnh màn hình (Vision). |
+
 > [!NOTE]
-> File cấu hình `.env` và `config/secrets.json` sẽ được tự động tạo từ bản mẫu (`.example`) khi bạn khởi chạy ứng dụng lần đầu. Cập nhật các API key (Gemini, DeepSeek, ElevenLabs) trong các file này.
+> `run_eris.bat` chỉ tự động tạo `config/secrets.json` (qua `setup_secrets.bat`), **không** tự tạo `.env` — hãy đảm bảo đã copy `.env.example` sang `.env` ở bước 5.
 >
-> 🛠️ **Các công cụ tự động hóa & cổng kết nối ngầm (Whale2API, Gemini Vision Docker, Account Hub) hiện đang được ẩn.** Nếu bạn cần hỗ trợ cài đặt hoặc muốn sở hữu bộ công cụ hoàn chỉnh, vui lòng inbox: [Facebook](https://www.facebook.com/khong.co.gi.dac.biet.none/).
+> 🛠️ **Các công cụ tự động hóa & cổng kết nối ngầm (Whale2API, Gemini Vision Docker, Account Hub) hiện được giữ ẩn trên GitHub.** Bản clone từ GitHub chạy trực tiếp qua `run_eris.bat` bằng API chính thức (không dùng `start_all_tools.bat` / `run_manager.bat`). Nếu bạn cần bộ đóng gói trọn gói (`Eris_Client_Pack.zip`), vui lòng inbox: [Facebook](https://www.facebook.com/khong.co.gi.dac.biet.none/).
 
 ---
 
-## 🚀 Khởi Chạy & Kiểm Thử
+## 🚀 Khởi Chạy, Kiểm Thử & Khắc Phục Sự Cố
 
 ### 1. Khởi Chạy Ứng Dụng
 
 | Lệnh thực thi | Mô tả |
 | :--- | :--- |
-| `.\run_eris.bat` | Khởi chạy toàn diện **Eris Desktop** (Thân thể Live2D Godot GUI + Não bộ Python Runtime). |
+| `.\run_eris.bat` | Khởi chạy toàn diện **Eris Desktop** (`Eris.exe` Godot GUI + Live2D + Não bộ Python Runtime). |
 | `.\run_runtime.bat` | Khởi chạy riêng biệt **Python Cognitive Runtime** (chế độ dòng lệnh / headless). |
+| `.\run_doctor.bat` | Mở trình kiểm tra sức khỏe môi trường & dịch vụ (`eris_setup.py`). |
 
 ### 2. Chạy Toàn Bộ Kiểm Thử Tự Động (CI Gate)
 
@@ -280,14 +298,21 @@ Mọi tính năng mới đều phải vượt qua 100% các bài kiểm thử un
 # Thiết lập biến môi trường chuẩn UTF-8
 $env:PYTHONUTF8 = "1"
 
-# Thực thi toàn bộ 342 test cases
+# Thực thi toàn bộ bộ test
 .\.venv\Scripts\pytest.exe tests/ -q
 ```
 
-**Kết quả kiểm tra thực tế:**
-```text
-342 passed, 10 warnings in 45.14s (100% PASS)
-```
+### 3. Khắc Phục Sự Cố Thường Gặp (Troubleshooting)
+
+* **Live2D bị khung chữ nhật nền đen (không trong suốt) trên laptop 2 GPU (NVIDIA + Intel/AMD):**
+  * *Cách 1 (nhanh nhất):* Click chuột phải vào Eris → chọn **"Chuyển về 2D"** để dùng sprite 2D trong suốt 100%.
+  * *Cách 2 (giữ Live2D):* Mở Windows **Graphics Settings** → *Add an app (Desktop app)* → chọn `.venv\Scripts\python.exe` → **Options** → chọn **Power saving** (GPU tích hợp Intel/AMD) → **Save** rồi mở lại `run_eris.bat`.
+* **Lỗi thiếu `VCRUNTIME140.dll` hoặc crash khi mở âm thanh / Live2D:**
+  * Cài **Microsoft Visual C++ 2015–2022 Redistributable (x64)** (`vc_redist.x64.exe`) rồi khởi động lại máy.
+* **Lỗi `'python' is not recognized` khi chạy file `.bat`:**
+  * Cài lại Python 3.12 (64-bit) và nhớ tích chọn **`Add python.exe to PATH`**.
+* **Lỗi thiếu `tools\whale2api` hoặc `tools\account_hub` khi bấm `start_all_tools.bat` / `run_manager.bat`:**
+  * Các thư mục này thuộc bộ công cụ nội bộ (không có trên repo public). Hãy dùng API key chính thức trong `config/secrets.json` và khởi chạy trực tiếp bằng `.\run_eris.bat`.
 
 ---
 

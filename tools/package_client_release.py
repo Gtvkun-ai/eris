@@ -97,6 +97,7 @@ Trước khi khởi chạy, máy tính của bạn cần cài đặt 4 gói ph�
 * **Bước 1: Cài đặt thư viện tự động (Chỉ làm lần đầu tiên)**
   - Bấm đúp chuột vào file: `run_doctor.bat`
   - Hệ thống sẽ tự động tạo môi trường ảo Python (`.venv`) và tải tất cả các thư viện cần thiết.
+  - Nếu dùng nhân vật Live2D, bấm đúp thêm file: `install_live2d_body.bat` để cài thư viện `live2d-py` và `glfw`.
 
 * **Bước 2: Khởi động các cổng kết nối AI ngầm**
   - Bấm đúp chuột vào file: `start_all_tools.bat`
@@ -243,6 +244,33 @@ def package():
             api_keys["ERIS_REMOTE_API_KEY"] = gateway_key
             api_keys["DEEPSEEK_API_KEY"] = gateway_key
             api_keys["ERIS_VISION_API_KEY"] = "local-key"
+
+            # Gán cấu hình định tuyến Whale2API cổng 5103 cho bản Clean Client Pack
+            providers_ds = sec_data.setdefault("providers", {}).setdefault("deepseek", {})
+            for slot in ("default", "remote_main"):
+                providers_ds[slot] = {
+                    "base_url": "http://127.0.0.1:5103/v1",
+                    "model": "deepseek-flash",
+                    "api_key": gateway_key,
+                }
+            sec_data["env"] = {
+                "ERIS_REMOTE_API_ENABLED": "1",
+                "ERIS_REMOTE_PROVIDER": "deepseek_web",
+                "ERIS_REMOTE_BASE_URL": "http://127.0.0.1:5103/v1",
+                "ERIS_REMOTE_MODEL": "deepseek-flash",
+                "ERIS_DS2API_ENABLED": "1",
+                "ERIS_DS2API_PORTS": "5103",
+                "ERIS_DS_MODEL": "deepseek-flash",
+                "ERIS_DS_SURFACE_ALLOW_SHARED_KEY": "1",
+                "ERIS_DS_COMPANION_BASE_URL": "http://127.0.0.1:5103/v1",
+                "ERIS_DS_SURFACE_BASE_URL": "http://127.0.0.1:5103/v1",
+                "ERIS_DS_OBSERVER_BASE_URL": "http://127.0.0.1:5103/v1",
+                "ERIS_DS_CRITIC_BASE_URL": "http://127.0.0.1:5103/v1",
+                "ERIS_DS_INNER_BASE_URL": "http://127.0.0.1:5103/v1",
+                "ERIS_DS_CURATOR_BASE_URL": "http://127.0.0.1:5103/v1",
+                "ERIS_DS_SEED_BASE_URL": "http://127.0.0.1:5103/v1",
+                "ERIS_DS_EXECUTIVE_BASE_URL": "http://127.0.0.1:5103/v1",
+            }
             
             clean_secrets = json.dumps(sec_data, indent=2, ensure_ascii=False).encode("utf-8")
             zf.writestr("config/secrets.json", clean_secrets)
