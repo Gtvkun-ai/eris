@@ -31,7 +31,7 @@ def _bool_env(name: str, default: bool) -> bool:
 
 DEFAULT_LIVE2D_SCALE = 0.85
 MIN_LIVE2D_SCALE = 0.55
-MAX_LIVE2D_SCALE = 1.35
+MAX_LIVE2D_SCALE = 2.20
 
 
 def read_persisted_scale() -> float | None:

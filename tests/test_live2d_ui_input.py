@@ -71,10 +71,10 @@ def test_live2d_apply_scale_delta_and_clamps(tmp_path, monkeypatch):
     assert renderer._runtime_scale == 1.05
     assert scale_calls[-1] == 1.05
 
-    # Zoom beyond max (1.35)
+    # Zoom beyond max (2.20)
     renderer._apply_scale_delta(model, 5.0)
-    assert renderer._runtime_scale == 1.35
-    assert scale_calls[-1] == 1.35
+    assert renderer._runtime_scale == 2.2
+    assert scale_calls[-1] == 2.2
 
     # Zoom beyond min (0.55)
     renderer._apply_scale_delta(model, -5.0)

@@ -77,6 +77,9 @@ class Live2DRenderer:
         self._drag_origin_cursor_screen = (0.0, 0.0)
         self._drag_origin_window = (0, 0)
         self._runtime_scale = float(config.scale)
+        self._glfw: Any = None
+        self._window: Any = None
+        self._screen_size: tuple[int, int] = (1920, 1080)
         self._mouse_passthrough_active = False
         self._mouse_passthrough_supported = True
         self._mouse_replay_guard_until = 0.0
@@ -129,6 +132,10 @@ class Live2DRenderer:
             glfw.make_context_current(window)
             glfw.swap_interval(1)
             screen_size, window_pos = self._position_window(glfw, window)
+            self._glfw = glfw
+            self._window = window
+            self._screen_size = screen_size
+            self._sync_window_size_for_scale(self._runtime_scale)
             self._show_window(glfw, window)
 
             live2d.init()
@@ -866,10 +873,35 @@ class Live2DRenderer:
         return self._bridge.replay_mouse_button_down(button_name)
 
     def _compute_head_anchor_offset_y(self, scale: float) -> float:
-        """Bù trừ tọa độ Y theo tỉ lệ scale để đỉnh đầu không bị cắt ngang cửa sổ khi phóng to."""
+        """Bù trừ tọa độ Y theo tỉ lệ scale để đỉnh mũ/đầu không bị cắt ngang cửa sổ khi phóng to."""
         base_offset_y = getattr(getattr(self, "config", None), "offset_y", -0.02)
-        head_compensation = -0.65 * (float(scale) - DEFAULT_LIVE2D_SCALE)
+        head_compensation = -0.42 * (float(scale) - DEFAULT_LIVE2D_SCALE)
         return float(base_offset_y) + head_compensation
+
+    def _sync_window_size_for_scale(self, scale: float) -> None:
+        """Tự động mở rộng cửa sổ trong suốt khi phóng to (>1.0) để mũ phù thủy và tay áo không bị crop."""
+        glfw = getattr(self, "_glfw", None)
+        window = getattr(self, "_window", None)
+        if glfw is None or window is None:
+            return
+        try:
+            screen_w, screen_h = getattr(self, "_screen_size", (1920, 1080))
+            base_w = max(320, int(self.config.width))
+            base_h = max(480, int(self.config.height))
+            grow = max(1.0, float(scale))
+            target_w = min(screen_w, int(round(base_w * max(1.0, grow * 1.25))))
+            target_h = min(screen_h, int(round(base_h * min(1.125, grow))))
+            cur_w, cur_h = glfw.get_window_size(window)
+            if abs(cur_w - target_w) < 4 and abs(cur_h - target_h) < 4:
+                return
+            cur_x, cur_y = glfw.get_window_pos(window)
+            center_x = cur_x + cur_w / 2.0
+            new_x = int(round(center_x - target_w / 2.0))
+            new_y = max(0, min(screen_h - target_h, cur_y - (target_h - cur_h)))
+            glfw.set_window_size(window, target_w, target_h)
+            glfw.set_window_pos(window, new_x, new_y)
+        except Exception:
+            pass
 
     def _apply_model_scale_and_offset(self, model: Any, scale: float) -> None:
         if model is None:
@@ -889,6 +921,7 @@ class Live2DRenderer:
         if abs(target - self._runtime_scale) < 1e-4:
             return
         self._runtime_scale = target
+        self._sync_window_size_for_scale(self._runtime_scale)
         self._apply_model_scale_and_offset(model, self._runtime_scale)
         save_persisted_scale(self._runtime_scale)
 

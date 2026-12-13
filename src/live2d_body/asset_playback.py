@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +88,12 @@ class NativeAssetPlayback:
         self._semantic_key: tuple | None = None
         self._speaking = False
         self._terminal = False
+        self._hold_until = 0.0
+        self._held_expression: str | None = None
+        try:
+            self._expression_hold_sec = max(0.0, float(os.getenv("ERIS_LIVE2D_EXPRESSION_HOLD_SEC", "0") or 0.0))
+        except (TypeError, ValueError):
+            self._expression_hold_sec = 0.0
 
     @property
     def terminal(self) -> bool:
@@ -98,22 +106,46 @@ class NativeAssetPlayback:
         # The stage has already resolved the audio owner. An ignored stale terminal
         # mirror leaves speaking true and must not cancel its expression/motion.
         ended = not snapshot.speaking and ((event_edge and event in TERMINAL_EVENTS) or self._speaking)
+        now = time.monotonic()
+        hard_cancel = event in {"interrupted", "cancel", "turn_cancelled", "audio_cancel", "audio_cancelled", "audio_failed"}
         if ended:
             model.StopAllMotions()
-            reset = getattr(model, "ResetExpressions", None)
-            if callable(reset):
-                reset()
-            self._expression = None
+            if self._expression_hold_sec > 0.0 and not hard_cancel and self._expression and self._expression != "calm":
+                # Giữ dư âm biểu cảm (vd: teehee, blush_affection, angry_pout) sau khi nói xong
+                # thay vì tắt điện về calm ngay trong tích tắc; vẫn dừng motion & đóng miệng.
+                self._held_expression = self._expression
+                self._hold_until = now + self._expression_hold_sec
+            else:
+                reset = getattr(model, "ResetExpressions", None)
+                if callable(reset):
+                    reset()
+                self._expression = None
+                self._held_expression = None
+                self._hold_until = 0.0
             self._motion_key = None
             self._terminal = True
         elif event_edge and event in SEMANTIC_EVENTS:
             self._terminal = False
+            self._held_expression = None
+            self._hold_until = 0.0
         elif snapshot.speaking:
             self._terminal = False
+            self._held_expression = None
+            self._hold_until = 0.0
         if event_edge and event in SEMANTIC_EVENTS:
             self._semantic_key = event_key
 
-        expression = "calm" if self._terminal else EXPRESSION_ALIASES.get(snapshot.emotion, "calm")
+        if self._terminal and self._held_expression and now < self._hold_until:
+            expression = self._held_expression
+        else:
+            if self._terminal and self._held_expression and now >= self._hold_until:
+                reset = getattr(model, "ResetExpressions", None)
+                if callable(reset):
+                    reset()
+                self._expression = None
+                self._held_expression = None
+                self._hold_until = 0.0
+            expression = "calm" if self._terminal else EXPRESSION_ALIASES.get(snapshot.emotion, "calm")
         if expression != self._expression and expression in self.expressions:
             model.SetExpression(expression)
             self._expression = expression
