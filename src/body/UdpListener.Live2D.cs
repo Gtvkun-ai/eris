@@ -29,7 +29,7 @@ public partial class UdpListener
 			_characterContextMenu, _chatPanel,
 			_settingsPanel, _memoryPanel, _conversationHistoryPanel,
 			_autonomyGoalsPanel, _artifactWorkspacePanel, _plannerReminderToast,
-			_tutorHideButton, ActiveSpeechBubble() })
+			ActiveSpeechBubble() })
 		{
 			if (control == null || !control.IsVisibleInTree())
 				continue;

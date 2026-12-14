@@ -148,83 +148,16 @@ class RuntimeCoordinator(
         self._agent_last_started_task_id = ""
         self.agent_default_workspace = ""
 
-        # Tutor Executive V1: một composition root duy nhất cho learning truth +
-        # tutor cognition. LearningService giữ evidence/mastery deterministic;
-        # TutorExecutive chỉ sở hữu observe/diagnose/strategy/assessment loop.
-        # Chưa giành hot-path delivery của PedagogicalRuntime trong bước migration này.
+        # Các mảng Tutor / Learning / Engineering Mentor đã gỡ bỏ để tinh gọn runtime.
         self.learning_service = None
         self.tutor_executive = None
-        try:
-            from runtime.tutor import build_tutor_runtime
-
-            learner_client = getattr(self.llm_service, "learner_client", None)
-            tutor_bundle = build_tutor_runtime(
-                model_router=getattr(self, "ai_model_router", None),
-                learner_client=learner_client,
-                logger=logger,
-            )
-            self.learning_service = tutor_bundle.learning_service
-            self.tutor_executive = tutor_bundle.tutor_executive
-            from runtime.capabilities.tutor import TutorCapability
-            self.tutor_capability = TutorCapability(self.tutor_executive)
-            self._ensure_incoming_dispatcher()
-        except Exception as exc:
-            debug = getattr(logger, "debug", None)
-            if callable(debug):
-                debug("[tutor-v1] tutor runtime unavailable: %s", exc)
-
-        # V80 Engineering Mentor tồn tại độc lập với coding extension/observer link.
-        # Nó chỉ giữ skill projection + teaching policy, tuyệt đối không có coding authority.
+        self.tutor_capability = None
         self.engineering_mentor_service = None
-        try:
-            from runtime.engineering_mentor import EngineeringMentorService
-            self.engineering_mentor_service = EngineeringMentorService(
-                logger=logger,
-                learning_service=self.learning_service,
-            )
-        except Exception as exc:
-            debug = getattr(logger, "debug", None)
-            if callable(debug):
-                debug("[mentor-v80] optional engineering mentor unavailable: %s", exc)
-
-        # V86: read-model thống kê năng lực. Đây chỉ là projection từ Mentor state,
-        # không gọi model/tool và không có quyền điều khiển coding agent.
         self.capability_projection_service = None
-        try:
-            from runtime.capability_projection import CapabilityProjectionService
-            self.capability_projection_service = CapabilityProjectionService(logger=logger)
-        except Exception as exc:
-            debug = getattr(logger, "debug", None)
-            if callable(debug):
-                debug("[mentor-v86] capability projection unavailable: %s", exc)
-
-        # V87: state local-first cho correction/mục tiêu user chọn trong Capability Panel.
-        # Service này không gọi model/tool và không có quyền điều khiển coding agent.
         self.development_control_service = None
-        try:
-            from runtime.development_control import DevelopmentControlService
-            self.development_control_service = DevelopmentControlService(logger=logger)
-        except Exception as exc:
-            debug = getattr(logger, "debug", None)
-            if callable(debug):
-                debug("[mentor-v87] development control unavailable: %s", exc)
-
-        # Companion Consolidation: ProjectTrajectory V88 từng tự đọc CodingObservation
-        # do extension sinh ra. Giữ attribute None cho compatibility UI cũ, nhưng
-        # Desktop không boot service này nữa. Khi user muốn Eris xem repo/diff/log,
-        # evidence phải đi qua kênh Eris/user chủ động chia sẻ, không qua hidden bridge.
         self.project_trajectory_service = None
-
-        # V91: Eris Desktop và Eris Code tách runtime thật sự.
-        #
-        # Hai attribute giữ lại để code/UI cũ kiểm tra availability không vỡ,
-        # nhưng normal startup KHÔNG mở listener, không đọc coding extension telemetry
-        # và không chờ extension. User muốn Eris xem repo/diff/log thì đưa evidence
-        # qua chính kênh Eris; companion model học từ conversation-first context.
         self.eris_code_observer_link = None
         self.coding_observation_service = None
-
-        # Learning Canvas đã tắt để giảm tải nền và bỏ luồng prefetch Gemini.
         self.learning_canvas_service = None
         self.canvas_control_inbox = None
 

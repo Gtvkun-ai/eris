@@ -290,12 +290,10 @@ public partial class UdpListener : Node2D
 			_chatInput.TextSubmitted += _ => OnSendPressed();
 			_chatInput.TextChanged += _ => MarkChatActivity();
 			_chatSend.ConnectToHost("127.0.0.1", 4243);
-			BuildTutorPanelUi();
 
 			// Cho phép kéo-di-chuyển các panel nổi (kéo từ vùng nền, không đụng nút con).
 			MakePanelDraggable(_chatPanel);
 			MakePanelDraggable(_conversationHistoryPanel);
-			MakePanelDraggable(_tutorPanel);
 			MakePanelDraggable(_settingsPanel);
 			MakePanelDraggable(_memoryPanel);
 
@@ -709,9 +707,6 @@ public partial class UdpListener : Node2D
 			|| TryGetVisibleControlMouseRect(_plannerReminderToast, mouse, out rect))
 			return true;
 
-		// Tutor panel là decoration (MouseFilter.Ignore); chỉ nút Ẩn cần nhận click.
-		if (TryGetVisibleControlMouseRect(_tutorHideButton, mouse, out rect))
-			return true;
 		// Nếu không tính bubble, Windows vẫn bật WS_EX_TRANSPARENT và chuột
 		// đi xuyên qua label dù Godot đã bật ScrollActive/MouseFilter.Stop.
 		if (TryGetVisibleControlMouseRect(ActiveSpeechBubble(), mouse, out rect))
@@ -851,7 +846,6 @@ public partial class UdpListener : Node2D
 
 			UpdateChatPanelAutoHide();
 			UpdateBubbleAutoHide();
-			UpdateTutorPanelAutoHide();
 			TickSettingsPanelRuntimeStatus();
 			TickMemoryPanelStatus();
 			TickRuntimePresencePanel();
@@ -2941,8 +2935,6 @@ public partial class UdpListener : Node2D
 		if (TryHandleWorkspaceArtifactPacket(raw))
 			return;
 		if (TryHandleAutonomyGoalsPacket(raw))
-			return;
-		if (TryHandleTutorEvent(raw))
 			return;
 		if (TryHandleMemoryPanelPacket(raw))
 			return;

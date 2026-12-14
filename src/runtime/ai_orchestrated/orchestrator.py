@@ -824,14 +824,6 @@ class AIChatOrchestrator:
             str(user_text or ""),
             previous_public_turn=previous_public_turn,
         )
-        # Cơ chế auto-path chỉ mở cửa cho TutorExecutive. Không tự phát lời,
-        # không bật Hệ 2 và không chiếm semantic authority của Root.
-        try:
-            from runtime.tutor.auto_path import maybe_autostart_path
-            maybe_autostart_path(host, user_text=str(user_text or ""),
-                                 recent_history=history, now=cycle_start)
-        except Exception as exc:
-            _orchestrator_boundary_note(host, "conversation_v12.tutor_auto_path", exc)
         runtime_context = ensure_conversation_context_assembler(host).assemble(
             user_text=str(user_text or ""),
             channel="chat",
