@@ -94,9 +94,9 @@ class NativeAssetPlayback:
         self._pending_transient_expr: str | None = None
         self._pending_transient_since = 0.0
         try:
-            self._expression_hold_sec = max(0.0, float(os.getenv("ERIS_LIVE2D_EXPRESSION_HOLD_SEC", "0") or 0.0))
+            self._expression_hold_sec = max(0.0, float(os.getenv("ERIS_LIVE2D_EXPRESSION_HOLD_SEC", "3.5") or 3.5))
         except (TypeError, ValueError):
-            self._expression_hold_sec = 0.0
+            self._expression_hold_sec = 3.5
         try:
             self._transient_debounce_sec = max(0.0, float(os.getenv("ERIS_LIVE2D_TRANSIENT_DEBOUNCE_SEC", "0") or 0.0))
         except (TypeError, ValueError):
@@ -115,18 +115,15 @@ class NativeAssetPlayback:
         ended = not snapshot.speaking and ((event_edge and event in TERMINAL_EVENTS) or self._speaking)
         now = time.monotonic()
         hard_cancel = event in {"interrupted", "cancel", "turn_cancelled", "audio_cancel", "audio_cancelled", "audio_failed"}
+        baseline_raw = str(getattr(snapshot, "baseline_expression", "calm") or "calm")
+        baseline = EXPRESSION_ALIASES.get(baseline_raw, "calm")
         if ended:
             model.StopAllMotions()
-            if self._expression_hold_sec > 0.0 and not hard_cancel and self._expression and self._expression != "calm":
-                # Giữ dư âm biểu cảm (vd: teehee, blush_affection, angry_pout) sau khi nói xong
-                # thay vì tắt điện về calm ngay trong tích tắc; vẫn dừng motion & đóng miệng.
+            if self._expression_hold_sec > 0.0 and not hard_cancel and self._expression and self._expression != baseline:
+                # Giữ dư âm biểu cảm câu vừa nói vài giây trước khi lắng về biểu cảm nền theo state.
                 self._held_expression = self._expression
                 self._hold_until = now + self._expression_hold_sec
             else:
-                reset = getattr(model, "ResetExpressions", None)
-                if callable(reset):
-                    reset()
-                self._expression = None
                 self._held_expression = None
                 self._hold_until = 0.0
             self._motion_key = None
@@ -146,13 +143,9 @@ class NativeAssetPlayback:
             expression = self._held_expression
         else:
             if self._terminal and self._held_expression and now >= self._hold_until:
-                reset = getattr(model, "ResetExpressions", None)
-                if callable(reset):
-                    reset()
-                self._expression = None
                 self._held_expression = None
                 self._hold_until = 0.0
-            expression = "calm" if self._terminal else EXPRESSION_ALIASES.get(snapshot.emotion, "calm")
+            expression = baseline if self._terminal else EXPRESSION_ALIASES.get(snapshot.emotion, baseline)
         if expression != self._expression and expression in self.expressions:
             is_transient = (
                 self._transient_debounce_sec > 0.0

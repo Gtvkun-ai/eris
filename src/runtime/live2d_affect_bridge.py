@@ -37,6 +37,11 @@ _AFFECT_KEYS = (
     "withdrawal",
     "conflict_tension",
     "shadow_intensity",
+    "suppressed_hurt",
+    "jealous_activation",
+    "separation_distress",
+    "resentment",
+    "possessiveness",
 )
 
 
@@ -71,6 +76,33 @@ def _extract_affect(runtime_owner: Any) -> dict[str, float]:
     # số của nó, không được bị default V43 vô tình đè thành 0.38/0.16.
     if hasattr(state, "affective_state"):
         raw.update(effective_affect_values(state))
+    # Nối state sống của Architecture C (ai_state_reducer) vào affect bridge
+    # để Live2D phản ánh đúng mood/shadow hiện tại (suppressed_hurt, jealous_activation, ...).
+    reducer = getattr(runtime_owner, "ai_state_reducer", None)
+    snapshot_fn = getattr(reducer, "snapshot", None)
+    if callable(snapshot_fn):
+        try:
+            ai_state = snapshot_fn()
+            personality = getattr(ai_state, "personality", None)
+            mood = getattr(personality, "mood", None)
+            if isinstance(mood, Mapping):
+                for key in (
+                    "tenderness", "curiosity", "embarrassment", "irritation",
+                    "sadness", "delight", "jealous_activation", "separation_distress",
+                    "suppressed_hurt",
+                ):
+                    if key in mood:
+                        raw[key] = mood[key]
+                if "anxiety_tension" in mood:
+                    raw["anxiety"] = mood["anxiety_tension"]
+            identity = getattr(ai_state, "identity", None)
+            relation = getattr(identity, "relationship", None)
+            if relation is not None:
+                for key in ("resentment", "possessiveness"):
+                    if hasattr(relation, key):
+                        raw[key] = getattr(relation, key)
+        except Exception:
+            pass
     return _clean_affect(raw)
 
 

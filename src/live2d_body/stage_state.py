@@ -47,6 +47,7 @@ class Live2DSnapshot:
     mouth_open_ratio: float = 0.0
     speech_cue: str = "silent"
     mouth_shape: float = 0.0
+    baseline_expression: str = "calm"
 
 
 @dataclass(frozen=True, slots=True)
@@ -385,8 +386,12 @@ class Live2DStageState:
 
         self._affect_target = NEUTRAL_AFFECT
         self._affect_current = NEUTRAL_AFFECT
+        self._affect_raw: dict[str, float] = {}
         self._affect_last_at = -1.0e9
         self._affect_source = ""
+        self._stable_baseline_expr = "calm"
+        self._pending_baseline_expr = "calm"
+        self._pending_baseline_since = now
         self._thought_pressure = 0.0
         self._thought_confidence = 0.0
         self._idle = IdleDirector(seed=idle_seed)
@@ -478,7 +483,8 @@ class Live2DStageState:
             self._thinking = True
             self._motion = motion or "thinking_small"
             self._motion_at = now
-            if not emotion:
+            # Chỉ đổi sang thinking khi mặt đang bình ổn; không xóa cảm xúc mạnh (dỗi/ghen/vỡ òa).
+            if not emotion and self._stable_baseline_expr in {"calm", "neutral", "curious", "warm"}:
                 self._emotion = "thinking"
                 self._emotion_at = now
         elif event_type in {"audio_start", "audio_playback_started"}:
@@ -612,6 +618,13 @@ class Live2DStageState:
         if not isinstance(raw_affect, Mapping):
             return
         self._affect_target = AffectVector.from_mapping(raw_affect, fallback=self._affect_target)
+        for key, val in raw_affect.items():
+            try:
+                num = float(val)
+                if num == num:
+                    self._affect_raw[str(key)] = num
+            except (TypeError, ValueError):
+                pass
         self._affect_last_at = time.monotonic()
         self._affect_source = str(data.get("source", payload.get("source", "")) or "")[:120]
         self._thought_pressure = max(
@@ -829,7 +842,8 @@ class Live2DStageState:
             self._eye_open_left += (desired_eye_left - self._eye_open_left) * eye_blend
             self._eye_open_right += (desired_eye_right - self._eye_open_right) * eye_blend
 
-            visible_emotion = self._emotion if emotion_weight >= 0.22 else visual_affect.dominant_label()
+            baseline_expr = self._update_stable_baseline_expression(visual_affect, now)
+            visible_emotion = self._emotion if emotion_weight >= 0.22 else baseline_expr
             return Live2DSnapshot(
                 emotion=visible_emotion,
                 motion=self._motion,
@@ -856,7 +870,75 @@ class Live2DStageState:
                 mouth_open_ratio=(speech_pose.mouth_open_ratio if speech_pose is not None else 0.0),
                 mouth_shape=(speech_pose.mouth_shape if speech_pose is not None else 0.0),
                 speech_cue=(speech_pose.cue if speech_pose is not None else "silent"),
+                baseline_expression=baseline_expr,
             )
+
+    def _derive_baseline_expression(self, affect: AffectVector) -> str:
+        raw = self._affect_raw
+        def metric(name: str) -> float:
+            return max(
+                float(getattr(affect, name, 0.0) or 0.0),
+                float(raw.get(name, 0.0) or 0.0),
+            )
+        suppressed_hurt = float(raw.get("suppressed_hurt", 0.0) or 0.0)
+        jealous = float(raw.get("jealous_activation", 0.0) or 0.0)
+        possessiveness = float(raw.get("possessiveness", 0.0) or 0.0)
+        resentment = float(raw.get("resentment", 0.0) or 0.0)
+        sep_distress = float(raw.get("separation_distress", 0.0) or 0.0)
+        sadness = metric("sadness")
+        irritation = metric("irritation")
+        embarrassment = metric("embarrassment")
+        tenderness = metric("tenderness")
+        delight = metric("delight")
+        curiosity = metric("curiosity")
+        withdrawal = metric("withdrawal")
+        fatigue = metric("fatigue")
+        valence = float(getattr(affect, "valence", raw.get("valence", 0.0)) or 0.0)
+
+        # 1. Vỡ òa / Rạn vỏ INFJ
+        if suppressed_hurt >= 0.60 or (sadness >= 0.56 and (suppressed_hurt >= 0.40 or sep_distress >= 0.50)):
+            return "crying_tears"
+        # 2. Chiếm hữu ngầm / Ghen kiểu INFJ
+        if jealous >= 0.32 or possessiveness >= 0.38:
+            return "yan_warning"
+        # 3. Door slam / Lạnh dứt khoát
+        if resentment >= 0.42 or (irritation >= 0.58 and withdrawal >= 0.42):
+            return "focused"
+        # 4. Dỗi / Khó chịu
+        if irritation >= 0.36:
+            return "annoyed_soft"
+        # 5. Nén tủi thân / Buồn trầm
+        if suppressed_hurt >= 0.32 or sadness >= 0.48:
+            return "sad_empathy"
+        if withdrawal >= 0.52 or fatigue >= 0.68:
+            return "low"
+        # 6. Ngượng đỏ mặt
+        if embarrassment >= 0.42 and tenderness >= 0.36:
+            return "blush_affection"
+        # 7. Ấm áp / Vui / Tò mò
+        if tenderness >= 0.58 and valence >= 0.16:
+            return "warm"
+        if delight >= 0.58:
+            return "amused"
+        if curiosity >= 0.70:
+            return "curious"
+        return "calm"
+
+    def _update_stable_baseline_expression(self, affect: AffectVector, now: float) -> str:
+        candidate = self._derive_baseline_expression(affect)
+        if candidate == self._stable_baseline_expr:
+            self._pending_baseline_expr = candidate
+            self._pending_baseline_since = now
+            return self._stable_baseline_expr
+        if candidate != self._pending_baseline_expr:
+            self._pending_baseline_expr = candidate
+            self._pending_baseline_since = now
+            return self._stable_baseline_expr
+        # Hysteresis / dwell time chống nhấp nháy mặt khi số liệu dao động quanh ngưỡng.
+        dwell = 0.45 if candidate in {"crying_tears", "yan_warning"} else 1.8
+        if (now - self._pending_baseline_since) >= dwell:
+            self._stable_baseline_expr = candidate
+        return self._stable_baseline_expr
 
     def _explicit_emotion_weight(self, timestamp: float) -> float:
         if self._emotion_at < 0.0:
