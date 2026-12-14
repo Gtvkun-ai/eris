@@ -448,7 +448,6 @@ class PublicOutputRuntimeMixin:
             if private_life_digest:
                 self.private_life_digest = private_life_digest
             payload["emotion_debug"] = self._build_emotion_debug_payload()
-            payload["depth_v2"] = self._build_depth_v2_block(private_mind_digest=full_private_digest)
         if channel_name == "autonomous" and not is_public_live:
             plan = getattr(self, "last_ai_intention_plan", None)
             if plan is not None and callable(getattr(plan, "to_dict", None)):

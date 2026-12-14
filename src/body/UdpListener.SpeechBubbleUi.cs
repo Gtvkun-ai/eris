@@ -9,11 +9,12 @@ public partial class UdpListener
     private const int CompanionSpeechPreviewChars = 176;
     private const float CompanionSpeechMaxWidth = 384f;
     private const float CompanionSpeechMinWidth = 288f;
-    private static readonly Color CompanionBubbleBackground = new("192724");
-    private static readonly Color CompanionBubbleBorder = new("708b7f");
-    private static readonly Color CompanionBubbleText = new("f4f7f3");
-    private static readonly Color CompanionBubbleSecondary = new("b2c3b9");
-    private static readonly Color CompanionBubbleAccent = new("7bd0a2");
+    // Tông màu Eris Witch (Midnight Violet Glass + Icy Cyan accent khớp mắt & ngọc cổ)
+    private static readonly Color CompanionBubbleBackground = new(0.082f, 0.071f, 0.149f, 0.93f);
+    private static readonly Color CompanionBubbleBorder = new("9d8df1");
+    private static readonly Color CompanionBubbleText = new("f4f3ff");
+    private static readonly Color CompanionBubbleSecondary = new("a8a2c8");
+    private static readonly Color CompanionBubbleAccent = new("67e8f9");
 
     private Button _companionSpeechMoreButton;
     private Polygon2D _companionSpeechTail;
@@ -47,10 +48,10 @@ public partial class UdpListener
         };
         StyleBoxFlat style = MakeFlatStyle(
             CompanionBubbleBackground,
-            new Color(CompanionBubbleBorder.R, CompanionBubbleBorder.G, CompanionBubbleBorder.B, 0.62f),
-            23, 1, 15f, shadow: true);
-        style.ShadowColor = new Color(0f, 0f, 0f, 0.28f);
-        style.ShadowSize = 17;
+            new Color(CompanionBubbleBorder.R, CompanionBubbleBorder.G, CompanionBubbleBorder.B, 0.48f),
+            20, 1, 15f, shadow: true);
+        style.ShadowColor = new Color(0.03f, 0.02f, 0.09f, 0.42f);
+        style.ShadowSize = 18;
         style.ShadowOffset = new Vector2(0f, 6f);
         bubble.AddThemeStyleboxOverride("panel", style);
         overlay.AddChild(bubble);
@@ -82,7 +83,7 @@ public partial class UdpListener
         header.AddChild(dot);
 
         var name = new Label { Text = "Eris", MouseFilter = Control.MouseFilterEnum.Ignore };
-        name.AddThemeColorOverride("font_color", CompanionBubbleText);
+        name.AddThemeColorOverride("font_color", new Color("e2d9ff"));
         name.AddThemeFontSizeOverride("font_size", 15);
         header.AddChild(name);
 

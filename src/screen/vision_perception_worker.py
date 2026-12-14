@@ -113,11 +113,11 @@ class VisionPerceptionSnapshot:
         if self.ingredients_and_tools:
             clean_items = [str(x).strip() for x in self.ingredients_and_tools if str(x).strip()]
             if clean_items:
-                lines.append(f"- Nguyên liệu & Đồ vật thấy trên màn hình: {', '.join(clean_items)}")
+                lines.append(f"- Chi tiết/Vật thể nổi bật: {', '.join(clean_items)}")
         if self.recipe_or_menu:
-            lines.append(f"- Thực đơn/Nhiệm vụ: {self.recipe_or_menu}")
+            lines.append(f"- Mục tiêu/Trạng thái: {self.recipe_or_menu}")
         if self.inferred_story and self.inferred_story != self.summary:
-            lines.append(f"- Diễn biến: {self.inferred_story}")
+            lines.append(f"- Dự đoán việc người dùng đang làm: {self.inferred_story}")
         if self.detected_text:
             clean_text = [str(t).strip() for t in self.detected_text[:6] if str(t).strip()]
             if clean_text:
@@ -162,6 +162,9 @@ class VisionPerceptionService:
         self._latest_snapshot: VisionPerceptionSnapshot | None = None
         self._lock = threading.RLock()
         self._listeners: list[Callable[[VisionPerceptionSnapshot], None]] = []
+        self._activity_trail: list[dict[str, Any]] = []
+        self._latest_activity_inference: str = ""
+        self._latest_activity_at: float = 0.0
 
     def register_listener(self, callback: Callable[[VisionPerceptionSnapshot], None]) -> None:
         """Đăng ký listener nhận thông báo khi có snapshot thị giác mới từ worker."""
@@ -184,12 +187,66 @@ class VisionPerceptionService:
         """Cập nhật nguyên tử snapshot mới từ worker chạy ngầm và thông báo cho listeners."""
         with self._lock:
             self._latest_snapshot = snapshot
+            now = snapshot.captured_at or time.time()
+            # Giữ chuỗi mốc hoạt động trong 30 phút gần nhất để Gemini tổng hợp bối cảnh xuyên suốt.
+            cutoff = now - 1800.0
+            self._activity_trail = [item for item in self._activity_trail if item.get("ts", 0.0) >= cutoff]
+            win = (snapshot.window_title or snapshot.process_name or "").strip()[:80]
+            brief = (snapshot.summary or snapshot.inferred_story or "").strip()[:160]
+            if win or brief:
+                entry = {
+                    "ts": now,
+                    "time": time.strftime("%H:%M", time.localtime(now)),
+                    "window": win,
+                    "summary": brief,
+                }
+                last = self._activity_trail[-1] if self._activity_trail else None
+                if last and last.get("window") == win and last.get("summary") == brief:
+                    last["ts"] = now
+                    last["time"] = entry["time"]
+                else:
+                    self._activity_trail.append(entry)
+                    self._activity_trail = self._activity_trail[-8:]
+            if snapshot.inferred_story:
+                self._latest_activity_inference = snapshot.inferred_story.strip()[:320]
+                self._latest_activity_at = now
             listeners = list(self._listeners)
         for cb in listeners:
             try:
                 cb(snapshot)
             except Exception as exc:
                 _LOG.debug("[VisionService] listener callback exception: %s", exc)
+
+    def get_activity_trail_text(self, *, max_items: int = 5) -> str:
+        """Chuỗi ngắn gọn các mốc hoạt động gần nhất để gửi kèm cho Gemini Vision suy luận."""
+        with self._lock:
+            cutoff = time.time() - 1800.0
+            recent = [x for x in self._activity_trail if x.get("ts", 0.0) >= cutoff][-max_items:]
+        if not recent:
+            return ""
+        return "\n".join(
+            f"- [{item['time']}] ({item['window']}): {item['summary']}"
+            for item in recent
+        )
+
+    def get_activity_context(self, *, max_age_seconds: float = 1800.0) -> dict[str, Any]:
+        """Trả về ngữ cảnh gọn (0ms từ RAM) về việc người dùng đang làm trong ~30 phút qua."""
+        now = time.time()
+        with self._lock:
+            cutoff = now - max_age_seconds
+            recent = [x for x in self._activity_trail if x.get("ts", 0.0) >= cutoff][-5:]
+            inference = self._latest_activity_inference if (self._latest_activity_at >= cutoff) else ""
+            age_min = int((now - self._latest_activity_at) // 60) if self._latest_activity_at > 0 else -1
+        if not inference and not recent:
+            return {}
+        out: dict[str, Any] = {}
+        if inference:
+            out["inferred_activity"] = inference
+            if age_min >= 0:
+                out["updated_minutes_ago"] = age_min
+        if recent:
+            out["recent_trail"] = [f"[{x['time']}] {x['window']}: {x['summary'][:100]}" for x in recent]
+        return out
 
 
 _GLOBAL_SERVICE: VisionPerceptionService | None = None
@@ -468,45 +525,46 @@ class VisionPerceptionWorker:
 
         try:
             files = {"file": ("screenshot.jpg", image_bytes, "image/jpeg")}
+            trail_text = self.service.get_activity_trail_text(max_items=5)
+            trail_block = (
+                f"\nLỊCH SỬ HOẠT ĐỘNG 20-30 PHÚT GẦN NHẤT CỦA NGƯỜI DÙNG:\n{trail_text}\n"
+                if trail_text
+                else ""
+            )
+            win_label = (window_info.title or window_info.process_name or "").strip()[:120]
             prompt = os.getenv("ERIS_VISION_PROMPT", "").strip() or (
-                "Bạn là trợ lý thị giác thời gian thực (Real-time Live Companion Vision) của Eris khi đồng hành cùng người dùng (đặc biệt khi đang chơi game / livestream).\n"
+                "Bạn là bộ mắt & bộ tổng hợp ngữ cảnh thời gian thực của Eris khi ngồi cạnh đồng hành cùng người dùng.\n"
                 "Ảnh đầu vào gồm 2 khung hình ghép cạnh nhau:\n"
-                "- NỬA TRÁI (KHUNG HÌNH 1): Ảnh chụp cách đây khoảng 5 giây.\n"
-                "- NỬA PHẢI (KHUNG HÌNH 2): Ảnh chụp hiện tại mới nhất.\n\n"
+                "- NỬA TRÁI (KHUNG HÌNH 1): Ảnh chụp vài giây trước.\n"
+                "- NỬA PHẢI (KHUNG HÌNH 2): Ảnh chụp hiện tại mới nhất.\n"
+                f"Cửa sổ đang mở: {win_label or '<không rõ>'}.\n"
+                f"{trail_block}\n"
                 "Nhiệm vụ của bạn:\n"
-                "1. Biến chuyển & Thao tác (motion):\n"
-                "   - So sánh Nửa Trái và Nửa Phải: Người chơi vừa thực hiện thao tác gì (kéo thả chuột, đưa vật gì vào nồi/chảo, mở ngăn tủ nào, di chuyển con trỏ đi đâu, hay màn hình giữ nguyên)?\n"
-                "2. Trạng thái hiện tại (summary & inferred_story):\n"
-                "   - Tên game / ứng dụng và màn hình hiện tại (ở Khung Hình 2).\n"
-                "   - Người chơi / đầu bếp đang làm việc gì cụ thể?\n"
-                "3. Nguyên liệu, Đồ vật & Dụng cụ (ingredients_and_tools):\n"
-                "   - Liệt kê CỤ THỂ tất cả nguyên liệu nấu ăn nhìn thấy trên kệ, tủ, bàn bếp (ví dụ: mì ống pasta, hộp sữa MÜLK, bánh mì, vỉ trứng, túi khoai, hũ sốt đỏ trong tủ, hũ gia vị BiG...).\n"
-                "   - Liệt kê các dụng cụ nấu nướng chính (ví dụ: nồi đen trên bếp điện, máy nướng bánh toaster, dao trên giá nam châm, bồn rửa chén, ruy-băng icon Mũ Đầu Bếp mở sổ công thức ở góc trên bên trái...).\n"
-                "4. Thực đơn / Mục tiêu / Công thức (recipe_or_menu):\n"
-                "   - Có nút hoặc biểu tượng mở sổ công thức (như icon Mũ Đầu Bếp) hay bảng order/timer nào không?\n"
-                "   - Nếu là game kéo thả tự do / sandbox: ghi rõ 'Chế độ tự do, có thể click icon Mũ Đầu Bếp góc trên bên trái để mở công thức hoặc tự do kéo thả nguyên liệu vào nồi'.\n"
-                "5. Chi tiết & Chữ: Các chữ/nhãn vẽ tay (như MÜLK, SHANE, BiG, Coming Soon...), nhãn dán, nút bấm.\n\n"
-                "Trả về kết quả dưới dạng JSON:\n"
+                "1. Quan sát trực tiếp Khung Hình 2: người dùng đang mở app/game/web nào, có nhân vật/giao diện/tranh vẽ/code/nội dung gì cụ thể?\n"
+                "2. So sánh Khung Hình 1 và 2 (motion): người dùng vừa thao tác gì (vẽ nét mới, sửa code, chạy thử game, chuyển tab, hay đứng yên)?\n"
+                "3. TỔNG HỢP & DỰ ĐOÁN (user_activity_inference / inferred_story): kết hợp ảnh hiện tại với lịch sử hoạt động gần nhất "
+                "để suy luận xuyên suốt xem người dùng đang làm dự án/công việc/trò chơi gì (ví dụ: đang tự làm game thẻ bài, vẽ asset ở SAI2 rồi test trên trình duyệt/Godot, hay đang học/xem phim/chơi game gì).\n\n"
+                "Trả về DUY NHẤT JSON hợp lệ:\n"
                 "{\n"
-                '  "summary": "1-2 câu tóm tắt cực kỳ trực diện về những gì đang diễn ra ở Khung Hình 2 (hiện tại).",\n'
-                '  "motion": "Mô tả ngắn gọn biến động giữa Khung Hình 1 và Khung Hình 2 (thao tác chuột, kéo thả, di chuyển...).",\n'
-                '  "recipe_or_menu": "Trạng thái thực đơn / công thức (hoặc gợi ý mở sổ công thức).",\n'
-                '  "ingredients_and_tools": ["mì ống", "sữa MÜLK", "bánh mì", "vỉ trứng", "túi khoai", "hũ sốt đỏ", "nồi trên bếp điện", "máy nướng bánh mì", "icon Mũ Đầu Bếp"],\n'
+                '  "summary": "1-2 câu trực diện về những gì đang hiện ở Khung Hình 2.",\n'
+                '  "motion": "Biến động ngắn gọn giữa Khung Hình 1 và Khung Hình 2.",\n'
+                '  "recipe_or_menu": "Mục tiêu/nhiệm vụ/trạng thái hiện tại (nếu có, không thì để rỗng).",\n'
+                '  "ingredients_and_tools": ["các chi tiết/vật thể/công cụ/file/nhân vật nổi bật thấy trên màn hình"],\n'
                 '  "inference": {\n'
-                '    "topic": "gaming / cooking...",\n'
-                '    "inferred_story": "Mô tả ngắn gọn người dùng đang làm gì trong game/ứng dụng",\n'
-                '    "mood_and_intent": "Không khí/tình huống (thư giãn, tò mò, nghịch ngợm...)"\n'
+                '    "topic": "game_dev / drawing / coding / gaming / studying / browsing...",\n'
+                '    "inferred_story": "1-2 câu tổng hợp xuyên suốt dự đoán người dùng đang làm gì (nối với lịch sử gần nhất nếu liên quan).",\n'
+                '    "mood_and_intent": "Không khí/tâm thế (tập trung sáng tạo, đang test, thư giãn, tò mò...)"\n'
                 "  },\n"
                 '  "key_elements": [\n'
-                '    {"name": "tên chi tiết/vật thể/nút", "significance": "ý nghĩa ngắn gọn"}\n'
+                '    {"name": "tên chi tiết/vật thể/file/nhân vật", "significance": "ý nghĩa ngắn gọn"}\n'
                 "  ],\n"
                 '  "ocr_and_text": {\n'
-                '    "detected_text": ["các chữ/nút/nhãn chính"],\n'
+                '    "detected_text": ["các chữ/tiêu đề/nút chính"],\n'
                 '    "text_context": "ngắn gọn"\n'
                 "  },\n"
-                '  "tags": ["gaming", "cooking", "tên_game_hoặc_app"]\n'
+                '  "tags": ["chủ_đề", "tên_app_hoặc_game"]\n'
                 "}\n\n"
-                "LƯU Ý QUAN TRỌNG: Viết bằng tiếng Việt tự nhiên, trực diện và súc tích. Tuyệt đối KHÔNG viết văn miêu tả học thuật dài dòng và KHÔNG dùng các chú thích như [cite: 1]."
+                "LƯU Ý: Viết tiếng Việt tự nhiên, trực diện, súc tích. KHÔNG dùng chú thích [cite: 1], KHÔNG bịa chi tiết không có trên màn hình."
             )
             data = {"model": "gemini-flash", "thinking": "fast", "prompt": prompt}
             res = requests.post(self.api_url, files=files, data=data, timeout=35.0)

@@ -380,49 +380,6 @@ class UserControlRuntimeMixin:
         except Exception as exc:
             self.logger.debug("[stage-protocol] state emit failed: %s", exc)
 
-    def _handle_debug_command(self, msg: dict) -> None:
-        """Chạy lệnh debug (scenario preset) từ panel DEBUG của Godot.
-
-        Panel gửi ``{"type":"debug_command","command":"reset all; stage rooted; ..."}``.
-        Lệnh đi qua :class:`DebugConsole`, ép thẳng vào state sống của coordinator
-        nên cycle kế tiếp khởi đầu từ trạng thái mới (engine vẫn decay sau đó).
-        """
-        command = str(msg.get("command") or "").strip()
-        if not command:
-            self.logger.debug("[debug_command] lệnh rỗng, bỏ qua")
-            return
-        console = getattr(self, "_debug_console", None)
-        if console is None:
-            from runtime.debug_console import DebugConsole
-
-            console = DebugConsole(self)
-            self._debug_console = console
-        ok = True
-        result = ""
-        try:
-            result = console.execute(command)
-            self.logger.info("[debug_command] %s -> %s", command, result)
-        except Exception as exc:  # pragma: no cover - debug surface không được crash runtime
-            ok = False
-            result = str(exc)
-            self.logger.warning("[debug_command] '%s' lỗi: %s", command, exc)
-        try:
-            # Gửi ack im lặng để panel DEBUG biết lệnh vừa chạy xong.
-            self.transport.send_json(
-                {
-                    "parse_mode": "debug_command_ack",
-                    "should_speak": False,
-                    "animation": "",
-                    "debug_command_ack": {
-                        "command": command[:240],
-                        "ok": ok,
-                        "result": str(result or "")[:500],
-                    },
-                }
-            )
-        except Exception as exc:  # pragma: no cover - ack debug không được làm rơi runtime
-            self.logger.debug("[debug_command] không gửi được ack: %s", exc)
-
     def _handle_identity_control(self, msg: dict) -> None:
         """Typed administration surface for the Identity panel.
 
@@ -565,68 +522,6 @@ class UserControlRuntimeMixin:
             self.logger.info("[depth_control] %s -> %s", flag, value)
         except Exception as exc:
             self.logger.warning("[depth_control] %s failed: %s", flag, exc)
-
-    def _build_depth_v2_block(self, *, private_mind_digest: dict[str, object] | None = None) -> dict[str, object]:
-        """Compact v2 contract for the replacement depth panel.
-
-        Built from private_mind as the primary source, with lightweight live
-        supplements for expression, semantic-frame reading, flags, and a tiny affect history.
-        """
-        try:
-            from cortex.depth_flags import all_states
-        except Exception:
-            flags = {}
-        else:
-            flags = all_states()
-
-        try:
-            rich = self._cached_panel_state()
-        except Exception:
-            rich = {}
-        identity = rich.get("identity") if isinstance(rich, dict) and isinstance(rich.get("identity"), dict) else {}
-
-        try:
-            from runtime.depth_v2_state import build_depth_v2_state
-
-            from runtime.conversation.projection import legacy_semantic_projection
-            semantic_frame = legacy_semantic_projection(self)
-            if semantic_frame:
-                cognitive_read = (
-                    f"act={semantic_frame.get('user_act', 'unknown')}; "
-                    f"relation={semantic_frame.get('discourse_relation', 'unknown')}; "
-                    f"target={semantic_frame.get('target', 'unknown')}; "
-                    f"owner={semantic_frame.get('ambiguity_owner', 'unknown')}"
-                )
-            else:
-                cognitive_read = ""
-            block = build_depth_v2_state(
-                private_mind_digest=private_mind_digest if isinstance(private_mind_digest, dict) else {},
-                flags=flags,
-                expression_gate=getattr(self, "_last_expression_gate", None),
-                tom_read=cognitive_read,
-                identity=identity,
-                affect_history=getattr(self, "_depth_v2_affect_history", None),
-            )
-        except Exception:
-            block = {
-                "version": 2,
-                "ts": round(time.time(), 3),
-                "identity": identity,
-                "status": {"headline": "listening", "subtext": "depth_v2 unavailable", "focus_mode": "attentive"},
-                "affect": {"headline": "steady", "subtext": "fallback", "orbit": [], "metrics": {}},
-                "tom": {"live": False, "text": "", "confidence": 0.0},
-                "expression": {"want": 0.0, "suppress": 0.0, "allowed": 0.0, "stance": ""},
-                "priorities": [],
-                "interiority": {"sections": []},
-                "n2": {"live": False, "axes": [], "sentence": "", "attachment": {"live": False, "value": 0.0}},
-                "journal": [],
-                "signal_log": [],
-                "context": {"tags": [], "focus_mode": "attentive"},
-                "flags": flags,
-                "affect_history": list(getattr(self, "_depth_v2_affect_history", []) or []),
-            }
-        self._depth_v2_affect_history = list(block.get("affect_history", []) or [])
-        return block
 
     def _cached_panel_state(self, *, ttl_seconds: float = 1.0) -> dict[str, object]:
         """build_panel_state() có cache ngắn — payload UDP gọi rất dày."""

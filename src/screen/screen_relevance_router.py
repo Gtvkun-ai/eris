@@ -73,6 +73,11 @@ class ScreenRelevanceRouter:
         "thay chua", "nhin thay chua", "thay gi chua", "thay gi khong", "co thay khong",
         "co thay chua", "xem duoc chua", "nhin duoc chua", "thay game chua",
         "thay roi", "thay roi chua",
+        # Câu đời thường khoe đồ đang làm / hỏi Eris có biết mình đang làm gì không
+        "thay game", "game toi lam", "game tui lam", "cai toi lam", "cai tui lam",
+        "tranh toi ve", "hinh toi ve", "nhin ne", "xem ne", "nhin kia",
+        "toi dang lam gi", "tui dang lam gi", "dang lam gi",
+        "thay ko", "co thay ko", "nhin thay ko", "xem thay ko",
         "look at", "take a look", "check the screen", "see for yourself",
     )
     VISUAL_MARKERS = ("mau", "bo cuc", "layout", "icon", "anh nay", "hinh anh", "giao dien", "ui", "dep", "xau", "vi tri", "can le", "kich thuoc", "bieu do", "chart")

@@ -26,8 +26,8 @@ public partial class UdpListener
 		_nextLive2DInputRectsAt = now + 50;
 		var rects = new System.Collections.Generic.List<object>();
 		foreach (Control control in new Control[] {
-			_characterContextMenu, _chatPanel, _emotionPanel, _privateMindPanel,
-			_settingsPanel, _memoryPanel, _capabilityPanel, _conversationHistoryPanel,
+			_characterContextMenu, _chatPanel,
+			_settingsPanel, _memoryPanel, _conversationHistoryPanel,
 			_autonomyGoalsPanel, _artifactWorkspacePanel, _plannerReminderToast,
 			_tutorHideButton, ActiveSpeechBubble() })
 		{
@@ -54,7 +54,7 @@ public partial class UdpListener
 	[Export(PropertyHint.Range, "480,1800,1")] public int Live2DWindowHeight = 960;
 	[Export(PropertyHint.Range, "0.20,0.50,0.01")] public float Live2DBubbleAnchorY = 0.34f;
 	[Export(PropertyHint.Range, "0.05,0.75,0.01")] public float Live2DBubbleSideAnchorY = 0.18f;
-	[Export(PropertyHint.Range, "8,96,1")] public float Live2DBubbleGap = 24f;
+	[Export(PropertyHint.Range, "8,96,1")] public float Live2DBubbleGap = 14f;
 
 	private void EnsureLive2DContextButton(VBoxContainer container)
 	{
@@ -422,8 +422,13 @@ public partial class UdpListener
 
 		float margin = 8f;
 		float gap = Mathf.Clamp(Live2DBubbleGap, 8f, 96f);
-		float rightSpace = viewportSize.X - liveRect.End.X;
-		float leftSpace = liveRect.Position.X;
+		// Cửa sổ Live2D rộng hơn thân Eris (chứa vành mũ & zoom) nên lùi nhẹ vào trong
+		// để đuôi bong bóng bám sát gần mặt/má Eris thay vì trôi xa ngoài rìa trong suốt.
+		float insetX = Mathf.Clamp(liveRect.Size.X * 0.16f, 0f, 140f);
+		float anchorLeft = liveRect.Position.X + insetX;
+		float anchorRight = liveRect.End.X - insetX;
+		float rightSpace = viewportSize.X - anchorRight;
+		float leftSpace = anchorLeft;
 		bool canPlaceRight = rightSpace >= bubbleSize.X + gap + margin;
 		bool canPlaceLeft = leftSpace >= bubbleSize.X + gap + margin;
 
@@ -431,9 +436,9 @@ public partial class UdpListener
 		bool rightOfModel = canPlaceRight;
 		bool besideModel = canPlaceLeft || canPlaceRight;
 		if (canPlaceRight)
-			x = liveRect.End.X + gap;
+			x = anchorRight + gap;
 		else if (canPlaceLeft)
-			x = liveRect.Position.X - bubbleSize.X - gap;
+			x = anchorLeft - bubbleSize.X - gap;
 		else
 			x = liveRect.Position.X + (liveRect.Size.X - bubbleSize.X) * 0.5f;
 

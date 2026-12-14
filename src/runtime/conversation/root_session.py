@@ -374,6 +374,36 @@ class RootConversationSession:
                 state = self._state
             self_now = _read_self(self._host)
             self_delta = compact_self_delta(_changed(state.bootstrap_self_snapshot, self_now) or {})
+            rebaseline_cap = int(os.environ.get("ERIS_ROOT_SELF_REBASELINE_CHARS", "10000") or "10000")
+            if rebaseline_cap > 0 and self_delta and state.self_ref is not None:
+                delta_chars = len(json.dumps(self_delta, ensure_ascii=False, default=str, separators=(",", ":")))
+                if delta_chars > rebaseline_cap:
+                    new_base = project_bootstrap_self(self_now)
+                    new_content_json = json.dumps(new_base, ensure_ascii=False, separators=(",", ":"))
+                    new_prefix = [
+                        {"role": "system", "content": state.system_prompt},
+                        {"role": "user", "content": bootstrap_content(new_content_json)},
+                    ]
+                    if self._fits(client, new_prefix):
+                        new_fp = hashlib.sha256(new_content_json.encode("utf-8")).hexdigest()[:16]
+                        state.self_ref = SelfReference(
+                            content_json=new_content_json,
+                            sections=len(new_base),
+                            char_len=len(new_content_json),
+                            fingerprint=new_fp,
+                            ack_reply_raw=state.self_ref.ack_reply_raw,
+                        )
+                        state.bootstrap_self_snapshot = deepcopy(new_base)
+                        self_delta = compact_self_delta(_changed(state.bootstrap_self_snapshot, self_now) or {})
+                        new_delta_chars = len(json.dumps(self_delta, ensure_ascii=False, default=str, separators=(",", ":")))
+                        self._log(
+                            "info",
+                            "[root-session] auto_rebaseline delta_chars=%d->%d base_chars=%d fingerprint=%s",
+                            delta_chars,
+                            new_delta_chars,
+                            len(new_content_json),
+                            new_fp,
+                        )
             newly_added = _ingest_recent_turns(state, recent_history)
             # Chỉ gửi event/note/tool_results; 2 kênh history_delta/reconcile
             # và delivery_updates CŨ hoàn toàn không còn đường sinh ra.

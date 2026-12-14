@@ -116,9 +116,6 @@ class IncomingMessageDispatcher:
         return {
             "panel_state_ack": owner._handle_panel_state_ack,
             "memory_panel_request": getattr(owner, "_handle_memory_panel_request", lambda _msg: None),
-            "capability_panel_request": getattr(owner, "_handle_capability_panel_request", lambda _msg: None),
-            "learning_canvas_request": getattr(owner, "_handle_learning_canvas_request", lambda _msg: None),
-            "agent_control": getattr(owner, "_handle_agent_control", lambda _msg: None),
             "phase7_validation_control": owner._handle_phase7_validation_control,
             "chat_start": lambda _msg: owner._enter_chat_cycle(),
             "chat": self._handle_chat,
@@ -132,7 +129,6 @@ class IncomingMessageDispatcher:
             "maintenance_catalog": owner._handle_maintenance_catalog,
             "maintenance_request": owner._handle_maintenance_request,
             "maintenance_execute": owner._handle_maintenance_request,
-            "debug_command": owner._handle_debug_command,
             "live_control": self._handle_live_control,
             "chat_end": lambda _msg: owner._end_chat_cycle(),
         }

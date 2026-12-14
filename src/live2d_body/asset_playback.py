@@ -91,10 +91,16 @@ class NativeAssetPlayback:
         self._terminal = False
         self._hold_until = 0.0
         self._held_expression: str | None = None
+        self._pending_transient_expr: str | None = None
+        self._pending_transient_since = 0.0
         try:
             self._expression_hold_sec = max(0.0, float(os.getenv("ERIS_LIVE2D_EXPRESSION_HOLD_SEC", "0") or 0.0))
         except (TypeError, ValueError):
             self._expression_hold_sec = 0.0
+        try:
+            self._transient_debounce_sec = max(0.0, float(os.getenv("ERIS_LIVE2D_TRANSIENT_DEBOUNCE_SEC", "0") or 0.0))
+        except (TypeError, ValueError):
+            self._transient_debounce_sec = 0.0
 
     @property
     def terminal(self) -> bool:
@@ -148,8 +154,29 @@ class NativeAssetPlayback:
                 self._hold_until = 0.0
             expression = "calm" if self._terminal else EXPRESSION_ALIASES.get(snapshot.emotion, "calm")
         if expression != self._expression and expression in self.expressions:
-            model.SetExpression(expression)
-            self._expression = expression
+            is_transient = (
+                self._transient_debounce_sec > 0.0
+                and not self._terminal
+                and not snapshot.speaking
+                and expression == "curious"
+            )
+            if is_transient:
+                if self._pending_transient_expr != expression:
+                    self._pending_transient_expr = expression
+                    self._pending_transient_since = now
+                if (now - self._pending_transient_since) >= self._transient_debounce_sec:
+                    model.SetExpression(expression)
+                    self._expression = expression
+                    self._pending_transient_expr = None
+                    self._pending_transient_since = 0.0
+            else:
+                self._pending_transient_expr = None
+                self._pending_transient_since = 0.0
+                model.SetExpression(expression)
+                self._expression = expression
+        elif expression == self._expression:
+            self._pending_transient_expr = None
+            self._pending_transient_since = 0.0
 
         label = snapshot.motion
         idle = not snapshot.speaking and label in {"stand", "idle", "settle"}

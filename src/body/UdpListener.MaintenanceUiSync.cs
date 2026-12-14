@@ -154,37 +154,6 @@ public partial class UdpListener : Node2D
 	{
 		_latestEmotionDebug = null;
 		ResetRuntimePresenceState();
-		_moodDotValence = 0f;
-		_moodDotArousal = 0f;
-		_moodStateName = "";
-		_moodStateDesc = "";
-		_moodDotCanvas?.QueueRedraw();
-
-		if (_casualNarrativeLabel != null)
-			_casualNarrativeLabel.Text = "\"Đang chờ affect_state.\"";
-		for (int i = 0; i < _casualBars.Count && i < CasualBarDefs.Length; i++)
-			UpdateCasualBar(i, 0f, CasualBarDefs[i].Levels);
-
-		if (_devItemList != null && _devHeaderLabel != null)
-			RefreshDevMode();
-
-		if (_emotionSummaryLabel != null)
-			_emotionSummaryLabel.Text = "Khí sắc & hiện diện";
-		if (_emotionHintLabel != null)
-			_emotionHintLabel.Text = "Đang chờ affect_state hoặc identity_runtime.";
-		if (_emotionText != null)
-			_emotionText.Text = "[i]Đang chờ khí sắc runtime.[/i]";
-
-		for (int i = 0; i < _emotionRows.Count && i < EmotionPanelSlots.Length; i++)
-		{
-			EmotionPanelSlot slot = EmotionPanelSlots[i];
-			UpdateEmotionRow(_emotionRows[i], slot.Title, slot.Note, 0f);
-		}
-
-		// Sidebar mood của panel nội tâm dùng cùng emotion frame; refresh để nó
-		// không tiếp tục hiện valence/arousal cũ.
-		if (_privateMindSectionList != null && _privateMindText != null)
-			RefreshPrivateMindPanel();
 	}
 
 	private void ResetPrivateMindAndAnchorUi(
@@ -193,9 +162,8 @@ public partial class UdpListener : Node2D
 		bool clearAnchorUserModel,
 		bool resetAnchorControls)
 	{
-		// Anchor/Shadow/Fe panel đã bị xoá. Các action cũ vẫn được chấp nhận
-		// để backend không gãy, nhưng UI chỉ làm sạch digest legacy rồi chờ
-		// Identity Runtime gửi snapshot mới. Một nguồn sự thật là đủ rồi.
+		// Anchor/Shadow/Fe và Inner Diary panel đã bị xoá. Các action cũ vẫn được
+		// chấp nhận để backend không gãy và xóa cache cũ trên đĩa.
 		_latestPrivateMindDebugJson = SanitizePrivateMindCache(
 			_latestPrivateMindDebugJson,
 			clearPrivateMind,
@@ -203,13 +171,6 @@ public partial class UdpListener : Node2D
 			clearAnchorUserModel);
 
 		PersistPrivateMindCacheAfterMaintenance();
-		if (clearPrivateMind)
-		{
-			_diaryConcernData.Clear();
-			_diaryConcernExpanded = false;
-		}
-		if (_privateMindSectionList != null && _privateMindText != null)
-			RefreshPrivateMindPanel();
 	}
 
 	private static string SanitizePrivateMindCache(
@@ -283,8 +244,6 @@ public partial class UdpListener : Node2D
 		_latestIdentityRuntimeJson = "";
 		DeleteUserStateFile(IdentityRuntimeStatePath);
 		DeleteUserStateFile(LegacyDepthV2StatePath);
-		if (_depthContentList != null || _depthPanel != null)
-			RefreshDepthPanel();
 	}
 
 	private static void DeleteUserStateFile(string userPath)

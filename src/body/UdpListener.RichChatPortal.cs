@@ -31,8 +31,6 @@ public partial class UdpListener
         public int Lifecycle;
     }
     private readonly ConcurrentQueue<RichChatDeleteRequest> _richChatDeleteOutbox = new();
-    private readonly ConcurrentQueue<(string PathId, int Page)> _learnerPortraitOutbox = new();
-    private string _learnerPortraitSnapshot = "{\"status\":\"loading\"}";
     private readonly Dictionary<string, (byte[] Bytes, string Mime)> _richChatAssets = new();
     private string _richChatToken = "";
     private string _richChatUrl = "";
@@ -77,36 +75,16 @@ public partial class UdpListener
         }
     }
 
-    private void OpenLearnerPortraitPortal()
-    {
-        if (_companionPreview) return;
-        CloseCharacterContextMenu();
-        try
-        {
-            EnsureRichChatPortal();
-            SendLearnerPortraitRequest();
-            if (OS.ShellOpen(_richChatUrl + "portrait/index.html") != Error.Ok)
-                throw new InvalidOperationException("Trình duyệt chưa mở được.");
-        }
-        catch (Exception exc)
-        {
-            GD.PrintErr("[LearnerPortrait] Fallback Godot: " + exc.Message);
-            // Preserve the old read-only panel as a usable offline fallback.
-            ShowNativeCapabilityPanel();
-        }
-    }
-
     private void LoadRichChatAssets()
     {
         Assembly assembly = typeof(UdpListener).Assembly;
         var resources = assembly.GetManifestResourceNames();
         string[] files = {
-            "index.html", "live.html", "live.css", "live.js", "live-overlay.html", "live-overlay.css", "live-overlay.js", "workspace.css", "chat.css", "chat.js", "studio.css", "studio.js", "artifacts.js", "canvas.html", "canvas.css", "canvas.js", "vendor/mathjax.js", "vendor/prism.css",
+            "index.html", "live.html", "live.css", "live.js", "live-overlay.html", "live-overlay.css", "live-overlay.js", "workspace.css", "chat.css", "chat.js", "studio.css", "studio.js", "artifacts.js", "vendor/mathjax.js", "vendor/prism.css",
             "vendor/prism.js", "vendor/prism-clike.js", "vendor/prism-python.js",
             "vendor/prism-javascript.js", "vendor/prism-typescript.js", "vendor/prism-csharp.js",
             "vendor/prism-c.js", "vendor/prism-cpp.js", "vendor/prism-java.js", "vendor/prism-css.js",
-            "vendor/prism-markup.js", "vendor/prism-bash.js", "vendor/prism-json.js",
-            "portrait/index.html", "portrait/portrait.css", "portrait/portrait.js"
+            "vendor/prism-markup.js", "vendor/prism-bash.js", "vendor/prism-json.js"
         };
         foreach (string file in files)
         {
@@ -178,12 +156,6 @@ public partial class UdpListener
                 if (!path.StartsWith(routePrefix, StringComparison.Ordinal))
                 { Reply(net, 404, "text/plain", Array.Empty<byte>()); return; }
                 string relative = path.Substring(routePrefix.Length);
-                if (method == "GET" && relative == "api/canvas/state")
-                {
-                    Reply(net, 200, "application/json; charset=utf-8",
-                        Encoding.UTF8.GetBytes(Volatile.Read(ref _webCanvasStateJson)));
-                    return;
-                }
                 if (method == "GET" && relative == "api/live/state")
                 {
                     RequestLiveStudioStatus();
@@ -233,54 +205,6 @@ public partial class UdpListener
                     }
                     try { StreamRichChatEvents(net); }
                     finally { Interlocked.Decrement(ref _richChatEventClients); }
-                    return;
-                }
-                if (method == "GET" && relative == "api/portrait/state")
-                {
-                    Reply(net, 200, "application/json; charset=utf-8",
-                          Encoding.UTF8.GetBytes(Volatile.Read(ref _learnerPortraitSnapshot)));
-                    return;
-                }
-                if (method == "POST" && (relative == "api/portrait/refresh" || relative == "api/portrait/select" || relative == "api/portrait/page"))
-                {
-                    string expectedOrigin = "Origin: http://" + expectedHost;
-                    if (!lines.Any(line => line.Equals(expectedOrigin, StringComparison.OrdinalIgnoreCase)))
-                    { Reply(net, 403, "application/json", Encoding.UTF8.GetBytes("{\"ok\":false}")); return; }
-                    int length = -1;
-                    foreach (string line in lines.Skip(1))
-                        if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase) &&
-                            int.TryParse(line.Substring(15).Trim(), out int size)) length = size;
-                    if (length < 0 || length > 1024)
-                    { Reply(net, 413, "application/json", Encoding.UTF8.GetBytes("{\"ok\":false}")); return; }
-                    int offset = headerEnd + 4;
-                    while (data.Length - offset < length && data.Length < 2048)
-                    {
-                        int read = net.Read(chunk, 0, Math.Min(chunk.Length, length - (int)data.Length + offset));
-                        if (read <= 0) return;
-                        data.Write(chunk, 0, read);
-                    }
-                    string pathId = "";
-                    int pageIndex = -1;
-                    if (relative == "api/portrait/page")
-                    {
-                        using JsonDocument navigation = JsonDocument.Parse(data.ToArray().AsMemory(offset, length));
-                        if (!navigation.RootElement.TryGetProperty("page", out var pageValue) ||
-                            pageValue.ValueKind != JsonValueKind.Number ||
-                            !pageValue.TryGetInt32(out pageIndex) || pageIndex < 0 || pageIndex > 20)
-                        { Reply(net, 400, "application/json", Encoding.UTF8.GetBytes("{\"ok\":false}")); return; }
-                    }
-                    if (relative == "api/portrait/select")
-                    {
-                        using JsonDocument selection = JsonDocument.Parse(data.ToArray().AsMemory(offset, length));
-                        pathId = selection.RootElement.TryGetProperty("path_id", out var pid) &&
-                                 pid.ValueKind == JsonValueKind.String ? pid.GetString() ?? "" : "";
-                        if (pathId.Length == 0 || pathId.Length > 120 || pathId.Any(char.IsControl))
-                        { Reply(net, 400, "application/json", Encoding.UTF8.GetBytes("{\"ok\":false}")); return; }
-                    }
-                    if (_learnerPortraitOutbox.Count >= 5)
-                    { Reply(net, 409, "application/json", Encoding.UTF8.GetBytes("{\"ok\":false}")); return; }
-                    _learnerPortraitOutbox.Enqueue((pathId, pageIndex));
-                    Reply(net, 202, "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"));
                     return;
                 }
                 if (method == "POST" && relative == "api/history/delete")
@@ -348,13 +272,13 @@ public partial class UdpListener
                     else Reply(net, 404, "text/plain", Array.Empty<byte>());
                     return;
                 }
-                if (method == "POST" && (relative == "api/send" || relative == "api/feedback" || relative == "api/artifact/edit" || relative == "api/canvas/request"))
+                if (method == "POST" && (relative == "api/send" || relative == "api/feedback" || relative == "api/artifact/edit"))
                 {
                     int length = -1;
                     foreach (string line in lines.Skip(1))
                         if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase) &&
                             int.TryParse(line.Substring(15).Trim(), out int value)) length = value;
-                    if (length < 1 || length > (relative == "api/artifact/edit" ? 80_000 : relative == "api/canvas/request" ? 20_000 : 12_000))
+                    if (length < 1 || length > (relative == "api/artifact/edit" ? 80_000 : 12_000))
                     { Reply(net, 413, "application/json", Encoding.UTF8.GetBytes("{\"ok\":false}")); return; }
                     int contentOffset = headerEnd + 4;
                     while (data.Length - contentOffset < length && data.Length < 100_000)
@@ -365,20 +289,6 @@ public partial class UdpListener
                     }
                     bytes = data.ToArray();
                     using JsonDocument json = JsonDocument.Parse(bytes.AsMemory(contentOffset, length));
-                    if (relative == "api/canvas/request")
-                    {
-                        string expectedOrigin = "Origin: http://" + expectedHost;
-                        bool sameOrigin = lines.Any(line => line.Equals(expectedOrigin, StringComparison.OrdinalIgnoreCase));
-                        if (!sameOrigin)
-                        {
-                            Reply(net, 403, "application/json", Encoding.UTF8.GetBytes("{\"ok\":false}"));
-                            return;
-                        }
-                        bool accepted = TryQueueWebCanvasRequest(json.RootElement);
-                        Reply(net, accepted ? 202 : 400, "application/json; charset=utf-8",
-                            Encoding.UTF8.GetBytes(accepted ? "{\"ok\":true}" : "{\"ok\":false}"));
-                        return;
-                    }
                     if (relative == "api/feedback")
                     {
                         // The page MUST be served by this listener, not a cross-origin page.
@@ -545,15 +455,6 @@ public partial class UdpListener
         while (processed++ < 5 && _richChatOutbox.TryDequeue(out string message))
             SendUserChatMessage(message);
         TickLiveStudioPortal();
-        // UI requests stay on the Godot main thread; the web server never calls UDP.
-        if (_learnerPortraitOutbox.TryDequeue(out var portraitTask))
-            SendLearnerPortraitRequest(portraitTask.PathId, portraitTask.Page);
-        if (_learnerPortraitPending && Time.GetTicksMsec() - _learnerPortraitSentAtMs > 20000)
-        {
-            _learnerPortraitPending = false;
-            Volatile.Write(ref _learnerPortraitSnapshot,
-                "{\"status\":\"error\",\"message\":\"Eris chưa phản hồi sau 20 giây. Hãy thử Làm mới.\"}");
-        }
         if (Time.GetTicksMsec() >= _richChatLastSnapshotMs + 500)
             UpdateRichChatSnapshot();
     }
@@ -566,6 +467,5 @@ public partial class UdpListener
         _richChatCancellation?.Dispose();
         _richChatCancellation = null;
         _richChatUrl = "";
-        ResetWebCanvasPortal();
     }
 }

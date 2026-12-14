@@ -18,8 +18,6 @@ import time
 import uuid
 from typing import Any, Callable, Mapping
 
-from runtime.agent_harness.work_skill_context import WorkSkillContext
-
 # LLM nằm trong worker riêng; chat_main không đợi model hoặc tool của job.
 _WORK_STEP_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -102,7 +100,7 @@ class ParallelWorkService:
             """)
             # Không tự chạy lại side effect sau crash: chưa biết tool cũ đã thực thi chưa.
             con.execute("UPDATE jobs SET status='needs_review' WHERE status IN ('queued','running')")
-        self._skill_context = WorkSkillContext(self.db_path, powers_root=powers_root)
+        self._skill_context = None
 
     def _connect(self):
         con = sqlite3.connect(str(self.db_path), timeout=8)

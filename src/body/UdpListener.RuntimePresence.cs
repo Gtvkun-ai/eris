@@ -211,8 +211,6 @@ public partial class UdpListener : Node2D
 			ApplyRuntimePresencePose(eventType, lifecycleState);
 			RefreshRuntimePresenceIndicator();
 			_latestEmotionDebug = MergeRuntimePresence(_latestEmotionDebug);
-			if (_emotionPanel != null && _emotionPanel.Visible)
-				RefreshEmotionPanel();
 		}
 		catch (JsonException)
 		{
@@ -251,8 +249,6 @@ public partial class UdpListener : Node2D
 		if (indicatorChanged)
 			RefreshRuntimePresenceIndicator();
 
-		if (_emotionPanel == null || !_emotionPanel.Visible)
-			return;
 		if (now - _runtimePresenceLastUiRefreshMs < 500)
 			return;
 		_runtimePresenceLastUiRefreshMs = now;
@@ -266,7 +262,6 @@ public partial class UdpListener : Node2D
 			_runtimePresence.Motion = "";
 		}
 		_latestEmotionDebug = MergeRuntimePresence(_latestEmotionDebug);
-		RefreshEmotionPanel();
 	}
 
 	private void SetRuntimePresenceThinking(string stage)

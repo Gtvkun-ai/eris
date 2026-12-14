@@ -115,55 +115,9 @@ text = "Chạm / kéo / thả"
 layout_mode = 2
 text = "Nói ngay"
 
-[node name="EmotionButton" type="Button" parent="CanvasLayer/Control/CharacterContextMenu/VBoxContainer" unique_id=1122334461]
-layout_mode = 2
-text = "Khí sắc"
-
 [node name="CloseButton" type="Button" parent="CanvasLayer/Control/CharacterContextMenu/VBoxContainer" unique_id=1122334458]
 layout_mode = 2
 text = "Đóng"
-
-[node name="EmotionPanel" type="Panel" parent="CanvasLayer/Control" unique_id=1122334462]
-visible = false
-custom_minimum_size = Vector2(360, 460)
-layout_mode = 0
-
-[node name="VBoxContainer" type="VBoxContainer" parent="CanvasLayer/Control/EmotionPanel" unique_id=1122334463]
-layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-offset_left = 8.0
-offset_top = 8.0
-offset_right = -8.0
-offset_bottom = -8.0
-grow_horizontal = 2
-grow_vertical = 2
-theme_override_constants/separation = 6
-
-[node name="Header" type="HBoxContainer" parent="CanvasLayer/Control/EmotionPanel/VBoxContainer" unique_id=1122334464]
-layout_mode = 2
-
-[node name="TitleLabel" type="Label" parent="CanvasLayer/Control/EmotionPanel/VBoxContainer/Header" unique_id=1122334465]
-layout_mode = 2
-size_flags_horizontal = 3
-text = "Khí sắc"
-
-[node name="CloseButton" type="Button" parent="CanvasLayer/Control/EmotionPanel/VBoxContainer/Header" unique_id=1122334466]
-layout_mode = 2
-text = "X"
-
-[node name="ScrollContainer" type="ScrollContainer" parent="CanvasLayer/Control/EmotionPanel/VBoxContainer" unique_id=1122334467]
-layout_mode = 2
-size_flags_vertical = 3
-
-[node name="EmotionText" type="RichTextLabel" parent="CanvasLayer/Control/EmotionPanel/VBoxContainer/ScrollContainer" unique_id=1122334468]
-layout_mode = 2
-size_flags_horizontal = 3
-size_flags_vertical = 3
-bbcode_enabled = true
-text = "Chua co frame cam xuc."
-fit_content = true
 
 [node name="AvatarBody" type="CharacterBody2D" parent="." unique_id=175824923]
 

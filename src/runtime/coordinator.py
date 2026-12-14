@@ -134,38 +134,11 @@ class RuntimeCoordinator(
             action_executor=action_executor,
             memory_semantic_parser=memory_semantic_parser,
         )
-        # Agent Console là projection/control plane độc lập với cognition. Gắn bridge
-        # ở composition root để Subject Core có thể comment/advisory/redirect/veto
-        # executor mà không phải import LangGraph hay biết schema tool của coding subbrain.
-        try:
-            from runtime.agent_harness.task_store import AgentTaskStore
-            from runtime.agent_harness.event_bus import AgentEventBus
-            from runtime.agent_harness.supervisor_bridge import AgentSupervisorBridge
-
-            self.agent_task_store = AgentTaskStore()
-            self.agent_event_bus = AgentEventBus(self.agent_task_store, logger=logger)
-            self.agent_supervisor = AgentSupervisorBridge(
-                self.agent_task_store,
-                self.agent_event_bus,
-                logger=logger,
-            )
-            self._agent_supervisor_marks = {}
-            add_listener = getattr(self.agent_event_bus, "add_listener", None)
-            if callable(add_listener):
-                add_listener(self._supervise_agent_event)
-        except Exception as exc:
-            self.agent_task_store = None
-            self.agent_event_bus = None
-            self.agent_supervisor = None
-            self._agent_supervisor_marks = {}
-            debug = getattr(logger, "debug", None)
-            if callable(debug):
-                debug("[agent-console] supervisor bridge unavailable: %s", exc)
-
-        # Unified Agent Harness: dedicated official-API coding subbrain owns every
-        # coding decision; side effects remain inside ActionExecutor/SandboxWorld.
-        # No WebAI or secondary coding-agent fallback may steal task ownership implicitly.
-        # Import lazy để Eris vẫn boot được trên máy chưa cài optional LangGraph.
+        # Agent Harness đã gỡ bỏ; giữ các thuộc tính None để các điểm kiểm tra cũ trả unavailable.
+        self.agent_task_store = None
+        self.agent_event_bus = None
+        self.agent_supervisor = None
+        self._agent_supervisor_marks = {}
         self.agent_harness = None
         self.agent_ws_service = None
         self.agent_ide_rpc = None
@@ -174,102 +147,6 @@ class RuntimeCoordinator(
         self._agent_task_threads = {}
         self._agent_last_started_task_id = ""
         self.agent_default_workspace = ""
-        # V78: Eris native AgentHarness là coding lane chính thức cho Eris Code.
-        # AgentHarness cũ chỉ còn developer rollback flag, không được tự trở thành
-        # coding brain thứ hai trong production Desktop.
-        legacy_coding_enabled = str(
-            os.environ.get("ERIS_LEGACY_CODING_HARNESS_ENABLED", "0") or "0"
-        ).strip().lower() not in {"0", "false", "no", "off", ""}
-
-        if action_executor is not None and legacy_coding_enabled:
-            try:
-                from pathlib import Path
-                from runtime.agent_harness.official_api_executor import OfficialApiDecisionExecutor
-                from runtime.agent_harness.graph_builder import AgentHarness
-                from runtime.agent_harness.native_tool_adapter import NativeCapabilityToolAdapter
-
-                source_root = Path(__file__).resolve().parents[1]
-                workspace_root = source_root
-                for candidate in (source_root, *source_root.parents):
-                    if (candidate / ".git").is_dir():
-                        workspace_root = candidate
-                        break
-                self.agent_default_workspace = str(workspace_root)
-                native_tools = NativeCapabilityToolAdapter(action_executor)
-                self.agent_ide_rpc = None
-
-                coding_client = getattr(llm_service, "coding_client", None)
-                if coding_client is None:
-                    raise RuntimeError("dedicated_coding_client_unavailable")
-                coding_executor = OfficialApiDecisionExecutor(
-                    coding_client,
-                    workspace=workspace_root,
-                    logger=logger,
-                )
-                self.agent_executor_backend = coding_executor
-                self.agent_harness = AgentHarness(
-                    coding_executor,
-                    str(source_root / "powers"),
-                    tool_registry=native_tools.registry(),
-                    tool_specs=native_tools.tool_specs(),
-                    task_store=self.agent_task_store,
-                    event_bus=self.agent_event_bus,
-                    executor_name="official-api-coding",
-                    model_name=coding_executor.model,
-                    workspace_scope=lambda ref: self.workspace_manager.scoped_active(ref),
-                    ide_rpc=self.agent_ide_rpc,
-                    logger=logger,
-                )
-                ok, reason = coding_executor.health()
-                from runtime.agent_harness.capability_self_model import CapabilitySelfModel
-                self.agent_capability_self_model = CapabilitySelfModel(
-                    harness=self.agent_harness,
-                    harness_ready=ok,
-                )
-                info = getattr(logger, "info", None)
-                if callable(info):
-                    info(
-                        "[agent-harness] ready graph=langgraph executor=official-api-coding health=%s detail=%s skills=%s tools=%s",
-                        ok, reason, len(self.agent_harness.discovery.capabilities), len(native_tools.agent_ids()),
-                    )
-                    info(
-                        "[capability-self] instant=%s long_skills=%s executor_ready=%s",
-                        len(self.agent_capability_self_model.instant_capabilities()),
-                        len(self.agent_capability_self_model.long_skills()),
-                        self.agent_capability_self_model.harness_ready,
-                    )
-
-                self.agent_ws_service = None
-            except Exception as exc:
-                self.agent_harness = None
-                self.agent_ide_rpc = None
-                self.agent_capability_self_model = None
-                warn = getattr(logger, "warning", None)
-                if callable(warn):
-                    warn("[agent-harness] unavailable; VS Code bridge disabled: %s", exc, exc_info=True)
-        else:
-            info = getattr(logger, "info", None)
-            if callable(info):
-                info(
-                    "[V78] legacy coding AgentHarness disabled; Eris native agent harness owns coding lane. "
-                    "Set ERIS_LEGACY_CODING_HARNESS_ENABLED=1 only for temporary rollback."
-                )
-
-        # Self-model tồn tại ngay cả khi coding Agent Harness đang unavailable.
-        # Eris vẫn phải biết các native capability nhanh của chính mình thay vì
-        # suy ra "không làm được" chỉ vì coding lane đang chết.
-        if self.agent_capability_self_model is None:
-            try:
-                from runtime.agent_harness.capability_self_model import CapabilitySelfModel
-                self.agent_capability_self_model = CapabilitySelfModel(
-                    harness=None,
-                    harness_ready=False,
-                )
-            except Exception:
-                self.agent_capability_self_model = None
-
-        # Agent WebSocket service is opt-in only. Eris Code agent bridge never
-        # depends on this runtime startup path.
 
         # Tutor Executive V1: một composition root duy nhất cho learning truth +
         # tutor cognition. LearningService giữ evidence/mastery deterministic;
@@ -290,8 +167,6 @@ class RuntimeCoordinator(
             self.tutor_executive = tutor_bundle.tutor_executive
             from runtime.capabilities.tutor import TutorCapability
             self.tutor_capability = TutorCapability(self.tutor_executive)
-            from runtime.learner_portrait import LearnerPortraitService
-            self.learner_portrait_service = LearnerPortraitService()
             self._ensure_incoming_dispatcher()
         except Exception as exc:
             debug = getattr(logger, "debug", None)
@@ -349,33 +224,9 @@ class RuntimeCoordinator(
         self.eris_code_observer_link = None
         self.coding_observation_service = None
 
-        # Dedicated lightweight inbound lane: Root/Writer may block foreground
-        # polling for seconds. Exactly one reader owns the original transport;
-        # non-Canvas packets retain their existing foreground dispatch semantics.
+        # Learning Canvas đã tắt để giảm tải nền và bỏ luồng prefetch Gemini.
         self.learning_canvas_service = None
         self.canvas_control_inbox = None
-        try:
-            from runtime.learning_canvas import LearningCanvasService
-
-            if self.learning_service is not None:
-                self.learning_canvas_service = LearningCanvasService(
-                    self.learning_service, store=self.learning_service._store,
-                )
-                from runtime.learning_canvas.events import connect_canvas_host
-                connect_canvas_host(self)
-        except Exception as exc:
-            logger.warning("[learning-canvas] pack unavailable: %s", type(exc).__name__)
-        try:
-            from runtime.learning_canvas.inbox import CanvasControlInbox
-
-            inbox = CanvasControlInbox(
-                self.transport, self._handle_learning_canvas_request, logger=logger,
-            )
-            inbox.start()
-            self.canvas_control_inbox = inbox
-            self.transport = inbox
-        except Exception as exc:
-            logger.warning("[learning-canvas] startup unavailable: %s", type(exc).__name__)
 
     def _supervise_agent_event(self, event: dict) -> None:
         """Deterministic first-line technical supervision for coding-agent execution.

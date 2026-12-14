@@ -128,6 +128,8 @@ class ConversationKernel:
         self._outcome_recovery_lock = threading.RLock()
         self._focus_lock = threading.RLock()
         self._focus_epochs: dict[str, int] = {}
+        self._last_user_turn_at: dict[str, float] = {}
+        self._mood_inertia: dict[str, dict[str, Any]] = {}
         self._canvas_run_scopes: dict[str, dict] = {}
         self._canvas_lease_scopes: dict[str, dict] = {}
         self.on_settled: Any = None
@@ -227,6 +229,7 @@ class ConversationKernel:
         if scope and callable(self.focus_scope_is_current) and not self.focus_scope_is_current(scope):
             return ConversationRunResult(event=event, decision=None, status="stale_focus")
         if event.kind == "user_turn":
+            self._last_user_turn_at[sid] = time.time()
             # Đổi generation TRƯỚC: callback TTS cũ tới đồng thời sẽ bị loại
             # ngay cả khi chưa kịp lấy delivery lock để discard.
             state = self.store.mutate(
@@ -243,6 +246,10 @@ class ConversationKernel:
             self.continuation.cancel_session(sid)
             self._discard_session_deliveries(sid)
         else:
+            if event.kind in {"autonomous_signal", "continuation_due"}:
+                last_user = self._last_user_turn_at.get(sid, 0.0)
+                if last_user > 0.0 and (time.time() - last_user) < 8.0:
+                    return ConversationRunResult(event=event, decision=None, status="busy")
             state = self.store.load(sid)
             if event.generation not in {0, state.generation}:
                 return ConversationRunResult(event=event, decision=None, status="stale")
@@ -932,6 +939,47 @@ class ConversationKernel:
             set_note=lambda text: self.store.set_note(sid, text),
             clear_note=lambda: self.store.clear_note(sid),
         )
+        # Tầng 3: Nhịp sinh học, quán tính cảm xúc (Mood Inertia) & chế độ ngồi cạnh (Co-presence).
+        rhythm: dict[str, str] = {}
+        try:
+            from datetime import datetime
+            from core.temporal_context import classify_time_of_day, resolve_timezone
+            _, tz = resolve_timezone()
+            tod, _ = classify_time_of_day(datetime.now(tz).hour)
+            _vibe_map = {
+                "dawn": "late_night_soft",
+                "late_night": "late_night_soft",
+                "morning": "morning_fresh",
+                "noon": "daytime_casual",
+                "afternoon": "daytime_casual",
+                "evening": "evening_relaxed",
+            }
+            rhythm["time_vibe"] = _vibe_map.get(tod, "daytime_casual")
+        except Exception:
+            pass
+        inertia = self._mood_inertia.get(sid)
+        if isinstance(inertia, dict) and int(inertia.get("remaining", 0)) > 0:
+            rhythm["mood_inertia"] = str(inertia.get("tone", "soft_afterglow"))
+        win_hint = " ".join(
+            str(context.get(k) or "")
+            for k in ("active_window", "window_title", "active_app", "gameplay_context")
+        ).lower()
+        if any(tok in win_hint for tok in (
+            "godot", "sai2", "blender", "photoshop", "aseprite",
+            "unity", "unreal", "antigravity", "visual studio", "vscode",
+        )):
+            rhythm["co_presence"] = "working_alongside"
+        if rhythm:
+            context["ambient_rhythm"] = rhythm
+        # Bơm ngữ cảnh tổng hợp từ Gemini Vision (30 phút gần nhất) để Eris luôn hiểu
+        # bạn đang làm gì xuyên suốt, kể cả khi bạn chưa nhắc rõ chữ "màn hình".
+        try:
+            from screen.vision_perception_worker import ensure_vision_perception_service
+            act_ctx = ensure_vision_perception_service().get_activity_context(max_age_seconds=1800.0)
+            if act_ctx:
+                context["user_activity_context"] = act_ctx
+        except Exception:
+            pass
         return context
 
     def set_note(self, session_id: str, note: str) -> None:
@@ -999,12 +1047,33 @@ class ConversationKernel:
             self.store.mutate(turn.session_id, lambda prior, now: replace(prior, phase=RunPhase.FAILED, active_delivery_id=""))
             return True
         self._move_outcome(turn, 'delivered', delivery_id=delivery_id)
+        # Cập nhật quán tính cảm xúc sau khi câu nói thật sự được phát xong.
+        delivery_tag = str(getattr(turn.move, "delivery", "") or "").strip().lower()
+        if delivery_tag in {"warm", "sad_empathy", "crying_tears", "blush_affection"}:
+            self._mood_inertia[turn.session_id] = {"tone": "soft_afterglow", "remaining": 2}
+        elif turn.session_id in self._mood_inertia:
+            rem = int(self._mood_inertia[turn.session_id].get("remaining", 0)) - 1
+            if rem <= 0:
+                self._mood_inertia.pop(turn.session_id, None)
+            else:
+                self._mood_inertia[turn.session_id]["remaining"] = rem
+
+        effective_after = (
+            turn.move.after
+            if turn.focus_epoch == self._focus_epochs.get(turn.session_id, 0)
+            else ConversationAfter.WAIT_USER
+        )
+        # Tầng 1: Chặn double-text gấp sau khi vừa nói một đoạn dài (>160 ký tự).
+        if effective_after == ConversationAfter.MAY_CONTINUE:
+            spoken_len = len(str(getattr(turn.move, "say", "") or "").strip())
+            if spoken_len > 160:
+                effective_after = ConversationAfter.WAIT_USER
+
         lease = self.continuation.schedule(
             session_id=turn.session_id,
             generation=turn.generation,
             move_id=turn.move.move_id,
-            after=(turn.move.after if turn.focus_epoch == self._focus_epochs.get(turn.session_id, 0)
-                   else ConversationAfter.WAIT_USER),
+            after=effective_after,
             parent_chain_started_at=turn.continuation_chain_started_at if turn.continuation else 0.0,
             parent_self_wakes=turn.consecutive_self_wakes if turn.continuation else 0,
         )
