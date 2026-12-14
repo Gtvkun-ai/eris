@@ -98,9 +98,9 @@ class NativeAssetPlayback:
         except (TypeError, ValueError):
             self._expression_hold_sec = 3.5
         try:
-            self._transient_debounce_sec = max(0.0, float(os.getenv("ERIS_LIVE2D_TRANSIENT_DEBOUNCE_SEC", "0") or 0.0))
+            self._transient_debounce_sec = max(0.0, float(os.getenv("ERIS_LIVE2D_TRANSIENT_DEBOUNCE_SEC", "0.35") or 0.35))
         except (TypeError, ValueError):
-            self._transient_debounce_sec = 0.0
+            self._transient_debounce_sec = 0.35
 
     @property
     def terminal(self) -> bool:

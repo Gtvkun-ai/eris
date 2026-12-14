@@ -99,6 +99,8 @@ public partial class UdpListener : Node2D
 	private Button _contextChatButton;
 	private Button _contextTouchButton;
 	private Button _contextForceSpeakButton;
+	private Button _contextInteractButton;
+	private Panel _interactPanel;
 	private Button _contextConversationHistoryButton;
 	private Button _contextSettingsButton;
 	private Button _contextExitButton;
@@ -699,6 +701,7 @@ public partial class UdpListener : Node2D
 		// vì khoảng trống giữa chúng phải tiếp tục click xuyên xuống desktop.
 		if (TryGetVisibleControlMouseRect(_chatPanel, mouse, out rect)
 			|| TryGetVisibleControlMouseRect(_characterContextMenu, mouse, out rect)
+			|| TryGetVisibleControlMouseRect(_interactPanel, mouse, out rect)
 			|| TryGetVisibleControlMouseRect(_settingsPanel, mouse, out rect)
 			|| TryGetVisibleControlMouseRect(_memoryPanel, mouse, out rect)
 			|| TryGetVisibleControlMouseRect(_conversationHistoryPanel, mouse, out rect)
@@ -720,6 +723,7 @@ public partial class UdpListener : Node2D
 	{
 		MergeVisibleControlRect(ref aggregate, ref hasRect, _chatPanel, 4f);
 		MergeVisibleControlRect(ref aggregate, ref hasRect, _characterContextMenu, 4f);
+		MergeVisibleControlRect(ref aggregate, ref hasRect, _interactPanel, 4f);
 		MergeVisibleControlRect(ref aggregate, ref hasRect, _settingsPanel, 4f);
 		MergeVisibleControlRect(ref aggregate, ref hasRect, _memoryPanel, 4f);
 		MergeVisibleControlRect(ref aggregate, ref hasRect, _conversationHistoryPanel, 4f);
@@ -1018,6 +1022,11 @@ public partial class UdpListener : Node2D
 				CloseCharacterContextMenu();
 				GetViewport().SetInputAsHandled();
 			}
+			if (_interactPanel != null && _interactPanel.Visible)
+			{
+				CloseInteractPanel();
+				GetViewport().SetInputAsHandled();
+			}
 			if (_settingsPanel != null && _settingsPanel.Visible)
 			{
 				CloseSettingsPanel();
@@ -1044,6 +1053,16 @@ public partial class UdpListener : Node2D
 		)
 		{
 			CloseCharacterContextMenu();
+		}
+
+		if (
+			mouseEvent.ButtonIndex == MouseButton.Left
+			&& _interactPanel != null
+			&& _interactPanel.Visible
+			&& !IsMouseOverControl(_interactPanel, mouseEvent.Position)
+		)
+		{
+			CloseInteractPanel();
 		}
 
 		if (
@@ -1679,6 +1698,14 @@ public partial class UdpListener : Node2D
 				int closeIndex = _contextCloseButton != null ? _contextCloseButton.GetIndex() : container.GetChildCount() - 1;
 				container.MoveChild(_contextConversationHistoryButton, Mathf.Max(0, closeIndex));
 			}
+			if (_contextInteractButton == null)
+			{
+				_contextInteractButton = new Button { Name = "InteractButton" };
+				_contextInteractButton.Pressed += OnContextInteractPressed;
+				container.AddChild(_contextInteractButton);
+				int closeIndex = _contextCloseButton != null ? _contextCloseButton.GetIndex() : container.GetChildCount() - 1;
+				container.MoveChild(_contextInteractButton, Mathf.Max(0, closeIndex));
+			}
 			if (_contextMemoryButton == null)
 			{
 				_contextMemoryButton = new Button { Name = "MemoryButton" };
@@ -1713,6 +1740,7 @@ public partial class UdpListener : Node2D
 		ConfigureContextMenuButton(_contextChatButton, "Trò chuyện", "res://asset/Resource/chat.png");
 		ConfigureContextMenuButton(_contextTouchButton, "Chạm / kéo / thả", "res://asset/Resource/tought.png");
 		ConfigureContextMenuButton(_contextForceSpeakButton, "Nói ngay", "res://asset/Resource/force.png");
+		ConfigureContextMenuButton(_contextInteractButton, "Tương tác", "res://asset/Resource/tought.png");
 		ConfigureContextMenuButton(_contextConversationHistoryButton, "Lịch sử hội thoại", "res://asset/Resource/chat.png");
 		_contextConversationHistoryButton.Visible = true; // Chức năng riêng xem lịch sử & kế hoạch.
 		ConfigureContextMenuButton(_contextMemoryButton, "ERIS nhớ gì về bạn", "res://asset/Resource/emotion.png");
@@ -2237,6 +2265,96 @@ public partial class UdpListener : Node2D
 	private void SendChatSignal(string type)
 	{
 		string payload = $"{{\"type\":\"{type}\"}}";
+		_chatSend.PutPacket(Encoding.UTF8.GetBytes(payload));
+	}
+
+	private void OnContextInteractPressed()
+	{
+		_bodyAutonomy?.RecordUserInteraction();
+		Vector2 menuPos = _characterContextMenu != null ? _characterContextMenu.Position : GetViewport().GetMousePosition();
+		CloseCharacterContextMenu();
+		ShowInteractPanel(menuPos);
+	}
+
+	private void EnsureInteractPanel()
+	{
+		if (_interactPanel != null)
+			return;
+		var parent = GetNode<Control>("CanvasLayer/Control");
+		_interactPanel = new Panel
+		{
+			Name = "InteractPanel",
+			Visible = false,
+			Size = new Vector2(204f, 308f),
+			CustomMinimumSize = new Vector2(204f, 308f),
+			ZIndex = 102,
+			MouseFilter = Control.MouseFilterEnum.Stop,
+		};
+		_interactPanel.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+		{
+			BgColor = new Color(1.00f, 0.96f, 0.98f, 0.96f),
+			BorderColor = new Color(0.95f, 0.72f, 0.82f, 0.95f),
+			BorderWidthLeft = 2, BorderWidthTop = 2, BorderWidthRight = 2, BorderWidthBottom = 2,
+			CornerRadiusTopLeft = 16, CornerRadiusTopRight = 16,
+			CornerRadiusBottomLeft = 16, CornerRadiusBottomRight = 16,
+			ShadowColor = new Color(0.75f, 0.35f, 0.55f, 0.22f),
+			ShadowSize = 8,
+		});
+		var vbox = new VBoxContainer();
+		vbox.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+		vbox.OffsetLeft = 8f;
+		vbox.OffsetTop = 8f;
+		vbox.OffsetRight = -8f;
+		vbox.OffsetBottom = -8f;
+		vbox.AddThemeConstantOverride("separation", 6);
+		_interactPanel.AddChild(vbox);
+
+		(string Label, string Action)[] items = {
+			("Xoa đầu", "pat_head"),
+			("Chỉnh mũ phù thủy", "adjust_hat"),
+			("Chọc má", "poke_cheek"),
+			("Chạm tay", "hold_hand"),
+			("Vỗ vai", "tap_shoulder"),
+			("Ôm nhẹ", "gentle_hug"),
+			("Vượt ranh giới", "boundary_cross"),
+		};
+		foreach (var item in items)
+		{
+			string actionKey = item.Action;
+			var btn = new Button { Text = item.Label };
+			ConfigureContextMenuButton(btn, item.Label, "res://asset/Resource/tought.png");
+			btn.Pressed += () => SendBodyInteraction(actionKey);
+			vbox.AddChild(btn);
+		}
+		parent.AddChild(_interactPanel);
+	}
+
+	private void ShowInteractPanel(Vector2 nearPos)
+	{
+		EnsureInteractPanel();
+		Vector2 screen = GetViewportRect().Size;
+		float x = Mathf.Clamp(nearPos.X, 12f, Mathf.Max(12f, screen.X - _interactPanel.Size.X - 12f));
+		float y = Mathf.Clamp(nearPos.Y, 12f, Mathf.Max(12f, screen.Y - _interactPanel.Size.Y - 12f));
+		_interactPanel.Position = new Vector2(x, y);
+		_interactPanel.Visible = true;
+		_interactPanel.MoveToFront();
+		UpdateMousePassthrough();
+	}
+
+	private void CloseInteractPanel()
+	{
+		if (_interactPanel != null)
+			_interactPanel.Visible = false;
+		UpdateMousePassthrough();
+	}
+
+	private void SendBodyInteraction(string action)
+	{
+		if (string.IsNullOrWhiteSpace(action))
+			return;
+		CloseInteractPanel();
+		_bodyAutonomy?.RecordUserInteraction();
+		string payload = $"{{\"type\":\"body_interaction\",\"action\":{JsonSerializer.Serialize(action)}}}";
 		_chatSend.PutPacket(Encoding.UTF8.GetBytes(payload));
 	}
 

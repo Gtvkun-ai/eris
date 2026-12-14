@@ -119,6 +119,7 @@ class IncomingMessageDispatcher:
             "phase7_validation_control": owner._handle_phase7_validation_control,
             "chat_start": lambda _msg: owner._enter_chat_cycle(),
             "chat": self._handle_chat,
+            "body_interaction": self._handle_body_interaction,
             "force_speak": self._handle_force_speak,
             "anchor_control": owner._handle_anchor_control,
             "identity_control": getattr(owner, "_handle_identity_control", lambda _msg: None),
@@ -137,6 +138,19 @@ class IncomingMessageDispatcher:
         # Chỉ lệnh local từ Eris Web Portal; không route từ comment TikTok.
         from runtime.live.control import dispatch_live_control
         dispatch_live_control(self.owner, msg)
+
+    def _handle_body_interaction(self, msg: dict[str, Any]) -> None:
+        from runtime.body_interaction import evaluate_body_interaction, emit_immediate_body_reflex
+
+        action = str(msg.get("action", "") or "").strip().lower()
+        outcome = evaluate_body_interaction(self.owner, action)
+        if outcome is None:
+            return
+        emit_immediate_body_reflex(self.owner, outcome)
+        self._handle_chat({
+            "message": outcome.prompt_cue,
+            "timestamp": msg.get("timestamp") or self.clock(),
+        })
 
     def _handle_chat(self, msg: dict[str, Any]) -> None:
         owner = self.owner

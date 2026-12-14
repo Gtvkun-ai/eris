@@ -77,6 +77,10 @@ class Live2DRenderer:
         self._drag_origin_cursor_screen = (0.0, 0.0)
         self._drag_origin_window = (0, 0)
         self._runtime_scale = float(config.scale)
+        self._pending_scale_delta: float = 0.0
+        self._window_resize_due_at: float = 0.0
+        self._scale_save_due_at: float = 0.0
+        self._last_synced_fb_size: tuple[int, int] = (0, 0)
         self._glfw: Any = None
         self._window: Any = None
         self._screen_size: tuple[int, int] = (1920, 1080)
@@ -229,14 +233,8 @@ class Live2DRenderer:
                         glfw.set_window_pos(window, target_geometry.x, target_geometry.y)
                         self._report_geometry(glfw, window, force=True)
 
-                scale_delta = self.receiver.consume_scale_delta()
-                if scale_delta != 0.0:
-                    self._apply_scale_delta(model, scale_delta)
-                target_scale = self.receiver.consume_scale()
-                if target_scale is not None:
-                    self._apply_scale_delta(model, target_scale - self._runtime_scale)
-
                 now = time.monotonic()
+                self._flush_pending_scale(model, now)
                 dt = min(0.10, max(0.0, now - last))
                 last = now
                 snapshot = self.state.advance(dt, now=now)
@@ -303,6 +301,12 @@ class Live2DRenderer:
                     fps_count = 0
                     fps_at = now
         finally:
+            if self._scale_save_due_at > 0.0:
+                self._scale_save_due_at = 0.0
+                try:
+                    save_persisted_scale(self._runtime_scale)
+                except Exception:
+                    pass
             self.receiver.close()
             try:
                 if model is not None:
@@ -909,10 +913,7 @@ class Live2DRenderer:
                 new_y = max(0, min(screen_h - target_h, cur_y - (target_h - cur_h)))
                 glfw.set_window_size(window, target_w, target_h)
                 glfw.set_window_pos(window, new_x, new_y)
-                fb_w, fb_h = glfw.get_framebuffer_size(window)
-                self._update_gl_viewport(fb_w, fb_h)
-                if model is not None:
-                    model.Resize(max(1, fb_w), max(1, fb_h))
+                self._report_geometry(glfw, window, force=True)
         except Exception:
             pass
 
@@ -929,18 +930,52 @@ class Live2DRenderer:
         except Exception as exc:
             print(f"[Live2D][WARN] Không cập nhật được scale/offset model: {exc}", flush=True)
 
+    def _queue_scale_delta(self, delta: float) -> None:
+        if delta:
+            self._pending_scale_delta += float(delta)
+
+    def _flush_pending_scale(self, model: Any, now: float) -> None:
+        """Gom delta zoom mỗi frame (60 FPS mượt) và debounce resize cửa sổ / ghi file."""
+        delta = self._pending_scale_delta
+        self._pending_scale_delta = 0.0
+        receiver_delta = self.receiver.consume_scale_delta()
+        if receiver_delta != 0.0:
+            delta += float(receiver_delta)
+        target_scale = self.receiver.consume_scale()
+        if target_scale is not None:
+            delta = float(target_scale) - self._runtime_scale
+
+        if abs(delta) >= 1e-4:
+            target = max(
+                MIN_LIVE2D_SCALE,
+                min(MAX_LIVE2D_SCALE, round(self._runtime_scale + delta, 3)),
+            )
+            if abs(target - self._runtime_scale) >= 1e-4:
+                self._runtime_scale = target
+                self._apply_model_scale_and_offset(model, self._runtime_scale)
+                self._window_resize_due_at = now + 0.18
+                self._scale_save_due_at = now + 0.40
+
+        if self._window_resize_due_at > 0.0 and now >= self._window_resize_due_at:
+            self._window_resize_due_at = 0.0
+            self._sync_window_size_for_scale(self._runtime_scale, model=model)
+            self._apply_model_scale_and_offset(model, self._runtime_scale)
+
+        if self._scale_save_due_at > 0.0 and now >= self._scale_save_due_at:
+            self._scale_save_due_at = 0.0
+            save_persisted_scale(self._runtime_scale)
+
     def _apply_scale_delta(self, model: Any, delta: float) -> None:
-        target = max(MIN_LIVE2D_SCALE, min(MAX_LIVE2D_SCALE, round(self._runtime_scale + delta, 3)))
-        if abs(target - self._runtime_scale) < 1e-4:
-            return
-        self._runtime_scale = target
-        self._sync_window_size_for_scale(self._runtime_scale, model=model)
-        self._apply_model_scale_and_offset(model, self._runtime_scale)
-        save_persisted_scale(self._runtime_scale)
+        self._queue_scale_delta(delta)
+        self._flush_pending_scale(model, time.monotonic())
 
     def _install_callbacks(self, glfw: Any, window: Any, model: Any) -> None:
         def on_framebuffer_size(_window: Any, width: int, height: int) -> None:
             if width > 0 and height > 0:
+                size = (int(width), int(height))
+                if size == self._last_synced_fb_size:
+                    return
+                self._last_synced_fb_size = size
                 self._update_gl_viewport(width, height)
                 model.Resize(width, height)
                 self._apply_model_scale_and_offset(model, self._runtime_scale)
@@ -954,19 +989,22 @@ class Live2DRenderer:
                 model.StopAllMotions()
                 model.ResetPose()
                 model.ResetParameters()
+                self._pending_scale_delta = 0.0
                 self._runtime_scale = DEFAULT_LIVE2D_SCALE
                 self._apply_model_scale_and_offset(model, self._runtime_scale)
-                save_persisted_scale(self._runtime_scale)
+                now = time.monotonic()
+                self._window_resize_due_at = now + 0.05
+                self._scale_save_due_at = now + 0.20
             elif key in (glfw.KEY_EQUAL, glfw.KEY_KP_ADD):
-                self._apply_scale_delta(model, 0.1)
+                self._queue_scale_delta(0.1)
             elif key in (glfw.KEY_MINUS, glfw.KEY_KP_SUBTRACT):
-                self._apply_scale_delta(model, -0.1)
+                self._queue_scale_delta(-0.1)
 
         def on_scroll(_window: Any, _xoffset: float, yoffset: float) -> None:
             if yoffset == 0 or self._dragging_window:
                 return
             delta = max(-0.15, min(0.15, yoffset * 0.05))
-            self._apply_scale_delta(model, delta)
+            self._queue_scale_delta(delta)
 
         def on_mouse_button(_window: Any, button: int, action: int, _mods: int) -> None:
             if action == glfw.PRESS and self._forward_stale_mouse_press(glfw, window, model, button):
