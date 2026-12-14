@@ -1147,8 +1147,6 @@ class AIAutonomousOrchestrator:
         runtime_context["__root_memory_recall_tools"] = memory_recall_tools_for_host(host, session_id=sid)
         runtime_context["__source_grounding_report"] = evidence_context.get("__source_grounding_report")
         runtime_context["__source_grounding_engine"] = evidence_context.get("__source_grounding_engine")
-        if scope:
-            runtime_context["__canvas_scope"] = dict(scope)
         runtime_context["__root_capabilities"] = _ensure_root_capability_registry(host)
         status = dict(runtime_context.get("conversation_status", {}) or {})
         status.update({
