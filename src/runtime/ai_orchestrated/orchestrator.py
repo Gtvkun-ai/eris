@@ -1128,11 +1128,6 @@ class AIAutonomousOrchestrator:
             session_id=sid, kind=signal_kind,
             generation=kernel.snapshot(sid).generation,
         )
-        scope = signal_metadata.get("canvas_scope", {})
-        from runtime.learning_canvas.events import allow_canvas_result
-        if not allow_canvas_result(host, signal_kind, signal_metadata, event_id=prospective_event.event_id):
-            from runtime.conversation.kernel import ConversationRunResult
-            return ConversationRunResult(event=prospective_event, decision=None, status="stale_focus")
         evidence_context = ensure_conversation_evidence_assembler(host).assemble_autonomous()
         runtime_context = ensure_conversation_context_assembler(host).assemble(
             user_text="",

@@ -366,11 +366,7 @@ class RuntimeCoordinator(
                     if pending is None:
                         pending = deque(maxlen=128)
                         self._pending_conversation_capability_events = pending
-                    scope = getattr(self, "_canvas_work_scopes", {}).get(str(task_id), {})
-                    metadata = {"work_capability": result.to_dict(), "canvas_scope": scope}
-                    from runtime.learning_canvas.events import allow_canvas_result
-                    if not allow_canvas_result(self, "work_result", metadata, event_id=f"work:{task_id}:{event_type}"):
-                        return
+                    metadata = {"work_capability": result.to_dict()}
                     pending.append({
                         "event_id": f"work:{task_id}:{event_type}",
                         "kind": "work_result",

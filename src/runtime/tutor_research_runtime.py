@@ -450,8 +450,7 @@ class TutorResearchRuntimeMixin:
             return
         self._last_research_ts = time.time()
         self._research_in_flight = True
-        from runtime.learning_canvas.events import capture_canvas_scope
-        canvas_scope = capture_canvas_scope(self)
+        canvas_scope = {}
         try:
             from runtime.tutor_search_jobs import make_tutor_search_job
             seq = int(getattr(self, "_research_job_seq", 0) or 0) + 1
@@ -498,11 +497,6 @@ class TutorResearchRuntimeMixin:
         """Gửi câu trả lời nhịp 2 ra body bằng giọng Eris (qua đường decision chuẩn)."""
 
         active = getattr(self, "_active_research_job", None)
-        from runtime.learning_canvas.events import allow_canvas_result
-        bound_metadata = {"canvas_scope": dict(canvas_scope or {}),
-                          "research_capability": {"summary": str(answer or "")[:16000]}}
-        if not allow_canvas_result(self, "research_result", bound_metadata, event_id=f"research:{job_id}"):
-            return
         runtime_bool = getattr(self, "_tutor_runtime_bool", None)
         stale_guard_enabled = runtime_bool("tutor", "stale_result_guard_enabled", default=True) if callable(runtime_bool) else True
         if stale_guard_enabled and isinstance(active, dict):
