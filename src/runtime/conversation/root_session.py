@@ -18,7 +18,13 @@ from typing import Any, Mapping, Sequence
 
 from llm.token_budget import detect_provider, estimate_tokens, hard_cap_for_provider
 from llm.provider_errors import provider_failure
-from .self_prompt_view import project_self_view, project_bootstrap_self, project_runtime_context, state_difference as _changed
+from .self_prompt_view import (
+    project_self_view,
+    project_bootstrap_self,
+    project_runtime_context,
+    compact_self_delta,
+    state_difference as _changed,
+)
 from .root_session_projector import (
     RootSessionState, SelfReference, TurnRecord, bootstrap_content, project_root_messages,
 )
@@ -367,7 +373,7 @@ class RootConversationSession:
                     return None
                 state = self._state
             self_now = _read_self(self._host)
-            self_delta = _changed(state.bootstrap_self_snapshot, self_now) or {}
+            self_delta = compact_self_delta(_changed(state.bootstrap_self_snapshot, self_now) or {})
             newly_added = _ingest_recent_turns(state, recent_history)
             # Chỉ gửi event/note/tool_results; 2 kênh history_delta/reconcile
             # và delivery_updates CŨ hoàn toàn không còn đường sinh ra.

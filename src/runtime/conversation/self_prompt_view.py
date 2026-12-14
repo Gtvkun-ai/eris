@@ -631,7 +631,7 @@ def project_self_view(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     persisted = memory.get("ai_orchestrated_state")
     primary = result.get("mind_state")
     if isinstance(persisted, dict) and isinstance(primary, dict):
-        differences = state_difference(primary, persisted)
+        differences = state_difference(primary, compact_mind_state(persisted))
         memory.pop("ai_orchestrated_state")
         if differences is not None:
             # Reducer remains authoritative. Keep unique persistence evidence as
@@ -704,3 +704,30 @@ def project_runtime_context(context: Mapping[str, Any], self_view: Mapping[str, 
         if struct_key in result and isinstance(result[struct_key], (dict, list)):
             result[struct_key] = _bound_struct(result[struct_key])
     return result
+
+
+def compact_self_delta(delta: Mapping[str, Any], *, max_str: int = 360, max_list: int = 6) -> dict[str, Any]:
+    """Keep self_changes_since_bootstrap bounded on the transport wire.
+
+    state_difference replaces entire arrays whenever a single item is appended;
+    without a transport cap, growing lists in mind_state/memory_state push
+    self_changes_since_bootstrap past 30 KB (~21k tokens total) within ~12 turns.
+    Canonical stores and bootstrap snapshots are untouched.
+    """
+    if not isinstance(delta, Mapping) or not delta:
+        return {}
+
+    def _trim(obj: Any, depth: int = 0) -> Any:
+        if depth > 6:
+            return str(obj)[:max_str] if obj is not None else None
+        if isinstance(obj, str):
+            return obj if len(obj) <= max_str else obj[:max_str].rstrip() + "…"
+        if isinstance(obj, list):
+            return [_trim(x, depth + 1) for x in obj[-max_list:]]
+        if isinstance(obj, dict):
+            if obj.get("__erased_from_self") is True or obj.get("__value_now_null") is True:
+                return dict(obj)
+            return {k: _trim(v, depth + 1) for k, v in obj.items()}
+        return obj
+
+    return {k: _trim(v, 0) for k, v in delta.items()}

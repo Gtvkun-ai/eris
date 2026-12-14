@@ -372,11 +372,11 @@ class VisionPerceptionWorker:
         should_send = False
         time_since_last = now - self._last_sent_at
         if window_changed:
-            should_send = time_since_last >= 2.0
+            should_send = time_since_last >= max(4.0, self.cooldown * 0.5)
         elif is_game:
-            if change.changed and time_since_last >= 3.0:
+            if change.changed and time_since_last >= max(6.0, self.cooldown * 0.6):
                 should_send = True
-            elif time_since_last >= 8.0:
+            elif time_since_last >= max(15.0, self.cooldown * 1.25):
                 should_send = True
         else:
             if change.changed and time_since_last >= self.cooldown:

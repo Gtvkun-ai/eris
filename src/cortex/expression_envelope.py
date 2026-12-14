@@ -203,10 +203,9 @@ class ExpressionEnvelope:
             ),
         )
 
-        # Length band suy từ expressiveness: lộ nhiều → cho phép dài hơn.
-        # low (~0.2): 3-10 từ; high (~0.9): ~8-30 từ.
-        min_words = int(round(3 + expressiveness * 6))
-        max_words = int(round(10 + expressiveness * 22))
+        # Length band suy từ expressiveness: không bóp cụt khi Eris đang thật sự muốn mở lòng.
+        min_words = int(round(3 + expressiveness * 5))
+        max_words = int(round(18 + expressiveness * 44))
         if max_words <= min_words:
             max_words = min_words + 2
 
