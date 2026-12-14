@@ -765,17 +765,7 @@ class CoordinatorBootstrapMixin:
         self.private_life_surface_queue: list[object] = getattr(self.private_life_daemon, "surface_queue", []) if self.private_life_daemon is not None else []
         self.private_life_digest: dict[str, object] = {}
         self.last_semantic_scene_note: SemanticSceneNote | None = None
-        def _build_tutor_daemon():
-            from runtime.tutor_wiring import build_tutor_daemon_from_runtime
-            return build_tutor_daemon_from_runtime(self)
-        # Tutor/research nền có owner riêng và mặc định không tham gia startup.
-        # Không gọi constructor rồi mới "tắt"; như thế vẫn tốn thread/provider.
-        self.tutor_daemon = self.subsystem_supervisor.start(
-            "runtime.tutor",
-            _build_tutor_daemon,
-            failure_kind=FailureKind.PROVIDER_TRANSIENT,
-            stop_methods=("stop", "shutdown", "close"),
-        ) if background_tutor_enabled() else None
+        self.tutor_daemon = None
         # Semantic Tutor khác Curiosity Tutor: lane này dùng DeepSeek tutor key
         # để phân rã scene theo sự kiện và cấp một packet chung cho chat/chess/
         # autonomous. Không phát ngôn public, không chạy theo timer.

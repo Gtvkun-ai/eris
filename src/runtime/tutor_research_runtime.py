@@ -568,8 +568,6 @@ class TutorResearchRuntimeMixin:
             recent_history=history,
             runtime_context={"research_capability": result.to_dict(), "__canvas_scope": dict(canvas_scope or {})},
         )
-        if canvas_scope and run.status in {"stale", "stale_focus", "delivery_unavailable"}:
-            allow_canvas_result(self, "research_result", dict(event.metadata), event_id=event.event_id)
         if run.status == "busy":
             from collections import deque
             pending = getattr(self, "_pending_conversation_capability_events", None)

@@ -604,17 +604,9 @@ def _commit_pedagogical_receipt(
 
 
 def _ensure_root_capability_registry(host: Any) -> RootCapabilityRegistry:
-    from runtime.capabilities import ActionCapability, ResearchCapability, TutorCapability, WorkCapability
+    from runtime.capabilities import ActionCapability, ResearchCapability, WorkCapability
     from runtime.conversation.context import RootCapabilityRegistry
     from runtime.capabilities.canvas import canvas_capability_for_host
-
-    tutor_capability = getattr(host, "tutor_capability", None)
-    if not isinstance(tutor_capability, TutorCapability):
-        tutor_capability = TutorCapability(
-            getattr(host, "tutor_executive", None),
-            logger=getattr(host, "logger", None),
-        )
-        host.tutor_capability = tutor_capability
 
     work_capability = getattr(host, "work_capability", None)
     if not isinstance(work_capability, WorkCapability):
@@ -643,7 +635,6 @@ def _ensure_root_capability_registry(host: Any) -> RootCapabilityRegistry:
         host.action_capability = action_capability
 
     return RootCapabilityRegistry({
-        "tutor": tutor_capability,
         "work": work_capability,
         "research": research_capability,
         "action": action_capability,
@@ -1189,8 +1180,6 @@ class AIAutonomousOrchestrator:
                 runtime_context=runtime_context,
             )
 
-        if scope and getattr(result, "status", "") in {"stale", "stale_focus", "delivery_unavailable"}:
-            allow_canvas_result(host, signal_kind, signal_metadata, event_id=prospective_event.event_id)
         decision = getattr(result, "decision", None)
         decision_dict = decision.to_dict() if callable(getattr(decision, "to_dict", None)) else {}
         host.last_agent_turn = decision_dict
