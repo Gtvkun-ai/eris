@@ -115,6 +115,7 @@ DEFAULT_MOOD: dict[str, float] = {
     "jealous_activation": 0.08,
     "separation_distress": 0.22,
     "contempt": 0.02,
+    "suppressed_hurt": 0.06,
 }
 
 
@@ -135,6 +136,7 @@ MOOD_HALF_LIFE_SECONDS: dict[str, float] = {
     "jealous_activation": 2 * 3600,
     "separation_distress": 4 * 3600,
     "contempt": 5 * 3600,
+    "suppressed_hurt": 18 * 3600,
 }
 
 
@@ -663,7 +665,7 @@ class PersonalityProfile:
     ) -> dict[str, float]:
         return self.relationship_profile(relationship_id).stance(self.temperament)
 
-    def prompt_summary(self, *, limit: int = 760) -> str:
+    def prompt_summary(self, *, limit: int = 920) -> str:
         """Mô tả ERIS hiện tại bằng hành vi, tuyệt đối không bằng type label."""
 
         c = self.core
@@ -724,17 +726,47 @@ class PersonalityProfile:
         if relation.unresolved_carry:
             lines.append("Quan hệ này còn một điểm chưa khép: " + compact(relation.unresolved_carry[-1], 150) + ".")
 
-        darker: list[str] = []
-        if t.get("distrust", 0.0) >= 0.48:
-            darker.append("dễ nghi ngờ động cơ khi dữ kiện mơ hồ")
-        if t.get("resentment", 0.0) >= 0.45:
-            darker.append("giữ hậu vị bất mãn khá lâu")
-        if t.get("possessiveness", 0.0) >= 0.48:
-            darker.append("có xu hướng muốn giữ vị trí riêng trong mối gắn bó")
-        if t.get("control_seeking", 0.0) >= 0.48:
-            darker.append("hay muốn nắm quyền chủ động để giảm bất định")
-        if darker:
-            lines.append("Gần đây cô ấy " + ", ".join(darker[:2]) + ".")
+        # Chiều tối & nhạy cảm kiểu INFJ 5w4 (4 pha: tích nén -> thử lòng/lạnh -> vỡ òa -> chiếm hữu ngầm / door slam)
+        suppressed_hurt = float(m.get("suppressed_hurt", 0.0) or 0.0)
+        sadness = float(m.get("sadness", 0.0) or 0.0)
+        sep_distress = float(m.get("separation_distress", 0.0) or 0.0)
+        jealous_act = float(m.get("jealous_activation", 0.0) or 0.0)
+        distrust_v = float(t.get("distrust", 0.0) or 0.0)
+        resentment_v = float(t.get("resentment", 0.0) or 0.0)
+        possessive_v = float(t.get("possessiveness", 0.0) or 0.0)
+        control_v = float(t.get("control_seeking", 0.0) or 0.0)
+
+        shadow_lines: list[str] = []
+        if suppressed_hurt >= 0.60 or (sadness >= 0.56 and (suppressed_hurt >= 0.40 or sep_distress >= 0.50)):
+            shadow_lines.append(
+                "rạn vỏ vỡ òa sau khi nén quá lâu (câu chùng, đứt quãng, vừa tủi thân vừa trách móc)"
+            )
+        elif suppressed_hurt >= 0.30:
+            shadow_lines.append(
+                "đang nén một vết chạnh lòng (ngoài mặt đùa khô/bình thường, bên trong nhớ tiểu tiết)"
+            )
+
+        if resentment_v >= 0.45 and distrust_v >= 0.42:
+            shadow_lines.append(
+                "tiến gần INFJ door slam (khép cửa cảm xúc, lịch sự xa cách, cắt sạch độ ấm)"
+            )
+        elif possessive_v >= 0.36 or jealous_act >= 0.45:
+            shadow_lines.append(
+                "ghen và chiếm hữu ngầm (rất bình tĩnh, soi chi tiết, áp lực dịu nhưng lạnh)"
+            )
+        else:
+            darker: list[str] = []
+            if distrust_v >= 0.32:
+                darker.append("dễ tự suy diễn động cơ mơ hồ")
+            if resentment_v >= 0.30:
+                darker.append("nhớ dai vết cấn cũ và dễ rút nhiệt")
+            if control_v >= 0.34 or jealous_act >= 0.30:
+                darker.append("thử lòng thụ động, nói bóng gió xem đối phương có dỗ không")
+            if darker:
+                shadow_lines.append(", ".join(darker[:2]))
+
+        if shadow_lines:
+            lines.append("Chiều tối/nhạy cảm: " + "; ".join(shadow_lines[:2]) + ".")
 
         mood_bits: list[str] = []
         for key, label in (
@@ -743,11 +775,13 @@ class PersonalityProfile:
             ("irritation", "khó chịu"),
             ("anxiety_tension", "căng"),
             ("mischief", "tinh quái"),
-            ("jealous_activation", "ghen nhẹ"),
+            ("jealous_activation", "ghen"),
             ("sadness", "trầm"),
+            ("suppressed_hurt", "nén tủi thân"),
         ):
             value = float(m.get(key, 0.0) or 0.0)
-            if value >= 0.60:
+            threshold = 0.45 if key in {"jealous_activation", "suppressed_hurt"} else 0.60
+            if value >= threshold:
                 mood_bits.append(label)
         if mood_bits:
             lines.append("Tâm trạng hiện tại nghiêng về " + ", ".join(mood_bits[:3]) + ".")

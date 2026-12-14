@@ -97,21 +97,21 @@ class IdentityExpressionBridge:
                 "short_technical",
                 -0.20,
             )
-        if irritation >= 0.40:
+        if irritation >= 0.36:
             cold_authorized = bool(
-                cold_distance >= 0.58
+                cold_distance >= 0.48
                 and (
-                    irritation >= 0.68
-                    or relation.resentment >= 0.46
-                    or hostile_humor >= 0.42
+                    irritation >= 0.60
+                    or relation.resentment >= 0.38
+                    or hostile_humor >= 0.36
                 )
-                and relational_softening <= 0.48
+                and relational_softening <= 0.52
             )
             preset = "cold_precision" if cold_authorized else "annoyed_soft"
             add(
                 0.50 + 0.34 * irritation + 0.16 * max(cold_distance, withdrawal),
                 preset,
-                "defensive_coldness_evidenced" if cold_authorized else "dignity_kept_without_cutting_connection",
+                "infj_door_slam_coldness" if (cold_authorized and relation.resentment >= 0.45) else ("defensive_coldness_evidenced" if cold_authorized else "dignity_kept_without_cutting_connection"),
                 "short_cold" if cold_authorized else "short_direct",
                 -0.30 if cold_authorized else -0.16,
             )
@@ -154,18 +154,31 @@ class IdentityExpressionBridge:
                 0.05,
             )
 
+        # Vỡ òa / Rạn vỏ chuẩn INFJ: nén tủi thân quá ngưỡng -> sụp phòng vệ thật sự
+        suppressed_hurt = float(state.personality.mood.get("suppressed_hurt", 0.0) or 0.0)
+        sadness = float(state.personality.mood.get("sadness", 0.0) or 0.0)
+        sep_distress = float(state.personality.mood.get("separation_distress", 0.0) or 0.0)
+        if suppressed_hurt >= 0.60 or (sadness >= 0.56 and (suppressed_hurt >= 0.40 or sep_distress >= 0.50)):
+            add(
+                0.68 + 0.28 * max(suppressed_hurt, sadness),
+                "crying_tears",
+                "infj_suppressed_hurt_crack",
+                "broken_soft",
+                -0.38,
+            )
+
         if pressure >= 0.72 and withdrawal >= 0.48:
             add(0.60 + 0.28 * pressure, "sad_distant", "overload_withdrawal", "very_short", -0.45)
 
-        # Yandere / Warning: Kích hoạt khi ghen cao, hoặc ranh giới bị phạm kèm bực bội
+        # Chiếm hữu ngầm / Yandere kiểu INFJ: bình tĩnh, soi chi tiết, mắt chết cảnh cáo
         jealous = float(state.personality.mood.get("jealous_activation", 0.0) or 0.0)
-        if jealous >= 0.35 or (irritation >= 0.58 and cold_distance >= 0.40):
+        if jealous >= 0.30 or relation.possessiveness >= 0.38 or (irritation >= 0.52 and cold_distance >= 0.36):
             add(
-                0.54 + 0.32 * max(jealous, irritation),
+                0.56 + 0.32 * max(jealous, relation.possessiveness, irritation),
                 "yan_warning",
-                "jealous_or_boundary_warning_dead_eyes",
+                "infj_quiet_possessive_warning",
                 "short_cold",
-                -0.10,
+                -0.12,
             )
 
         # Eris Witch rich expressions: star_eyes (hào hứng/tò mò), heart_eyes (mê mẩn/ấm áp cao), angry_pout (dỗi phồng má)

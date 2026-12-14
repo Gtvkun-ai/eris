@@ -598,6 +598,29 @@ class StateReducer:
                 }
             )
 
+        # Cơ chế tích nén -> rạn vỏ chuẩn INFJ: khi tổn thương/ghen/bực tăng mà
+        # guardedness hoặc conflict_avoidance cao thì âm thầm tích vào suppressed_hurt;
+        # chỉ dịu xuống khi có repair/ấm áp thật.
+        prev_hurt = float(mood.get("suppressed_hurt", DEFAULT_MOOD["suppressed_hurt"]) or DEFAULT_MOOD["suppressed_hurt"])
+        hurt_push = 0.0
+        relief_push = 0.0
+        for sig in signals:
+            if sig.confidence < CONF_THRESHOLDS.get(sig.category, 0.4):
+                continue
+            if sig.trait in {"irritation", "sadness", "jealous_activation", "separation_distress", "resentment", "distrust"} and sig.delta > 0:
+                hurt_push += min(0.18, abs(sig.delta) * 0.65)
+            elif sig.trait in {"tenderness", "social_safety", "delight"} and sig.delta > 0:
+                relief_push += min(0.16, abs(sig.delta) * 0.55)
+        guarded_factor = 1.0 if (
+            float(temperament.get("conflict_avoidance", 0.5)) >= 0.42
+            or float(temperament.get("social_guardedness", 0.5)) >= 0.45
+        ) else 0.55
+        if hurt_push > 0.0 or relief_push > 0.0:
+            next_hurt = clamp01(prev_hurt + hurt_push * guarded_factor - relief_push)
+            if abs(next_hurt - prev_hurt) >= 1e-6:
+                mood["suppressed_hurt"] = next_hurt
+                changed = True
+
         # Học chiến lược thuộc IdentityKernelReducer, nơi kết quả chỉ được chấm
         # sau phản ứng thật ở lượt kế tiếp và được tách theo context. Trường
         # strategy_reinforcement cũ được giữ read-only để migrate/rollback,
