@@ -44,7 +44,7 @@ echo [OK]  Gemini Vision service:     http://127.0.0.1:8000
 echo.
 echo [3/3] Dang khoi chay Eris Account Hub de quan ly tai khoan...
 cd /d "%~dp0"
-start "Eris Account Hub" "%~dp0run_manager.bat"
+start "Eris Account Hub" "%~dp0run_account_hub.bat"
 
 echo.
 echo ======================================================================
