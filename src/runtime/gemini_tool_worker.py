@@ -36,7 +36,7 @@ class GeminiToolWorker:
         self.model = (
             model
             or os.getenv("ERIS_GEMINI_TOOL_MODEL")
-            or "gemini-flash"
+            or "gemini-4-hydrogen"
         ).strip()
         self.timeout_sec = max(5, int(timeout_sec))
         self._caller = caller
