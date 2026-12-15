@@ -363,14 +363,18 @@ class VoicePlayer:
                         import sounddevice as sd
 
                         pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-                        # Soft 10ms fade-in / 15ms fade-out to eliminate click/pop at stream edges
+                        # Soft 10ms fade-in / 20ms fade-out + 30ms lead / 280ms tail silence
+                        # so Windows PortAudio/WASAPI drains its hardware buffer cleanly without clipping the tail!
                         fi = min(int(sr * 0.010), len(pcm) // 4)
-                        fo = min(int(sr * 0.015), len(pcm) // 4)
+                        fo = min(int(sr * 0.020), len(pcm) // 4)
                         if fi > 0:
                             pcm[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)
                         if fo > 0:
                             pcm[-fo:] *= np.linspace(1.0, 0.0, fo, dtype=np.float32)
-                        sd.play(pcm, samplerate=sr, blocking=True)
+                        lead_pad = np.zeros(int(sr * 0.030), dtype=np.float32)
+                        tail_pad = np.zeros(int(sr * 0.280), dtype=np.float32)
+                        padded = np.concatenate([lead_pad, pcm, tail_pad])
+                        sd.play(padded, samplerate=sr, blocking=True)
                     except Exception as sd_exc:
                         print(f"[Eris][TTS][WARN] sounddevice failed ({sd_exc}), falling back to winsound", flush=True)
                         try:
