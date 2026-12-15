@@ -2,15 +2,29 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable
 
 from cortex.development_profile import AxisDelta, ProfileVersion, baseline_axes
 from cortex.agent_mind_persistence import PersistentBeliefRecord
-from cortex.private_mind.user_model import UserBelief
 
 from .contracts import Belief
+
+
+@dataclass(frozen=True)
+class UserBelief:
+    id: str
+    facet: str
+    claim: str
+    evidence_ids: tuple[str, ...] = ()
+    confidence: float = 0.5
+    uncertainty: float = 0.5
+    recurrence: int = 1
+    created_at: float = 0.0
+    updated_at: float = 0.0
+    last_reinforced_at: float = 0.0
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class EpistemicUserModelProjection:

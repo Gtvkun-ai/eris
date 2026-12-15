@@ -34,7 +34,6 @@ from cortex.connection_drive import ConnectionDrive, ConnectionDriveState
 from cortex.contracts import CognitiveDisturbance, PerceptEvent, SocialPresenceEvent, SubconsciousReport, ThoughtSurface, ThoughtStreamReport, TiPolicyReport
 from cortex.internal_state import InternalStateEngine, PersistentInternalState
 from cortex.micro_policy import MicroLinePolicy, RelationalContext, SemanticRepeatGuard
-from cortex.subconscious import build_phase1234567_workers
 from cortex.self_observation import SelfObservationEngine
 from cortex.self_model import SelfModelEngine
 from cortex.thought_stream import ThoughtStream
@@ -64,8 +63,6 @@ from runtime.loop_guard import RuntimeLoopGuard
 from runtime.model_budget_policy import ModelBudgetPolicy
 from runtime.outcome_observer import OutcomeObserver
 from runtime.policy_settings import RuntimePolicySettings
-from runtime.private_life_daemon import PrivateLifeDaemon
-from runtime.private_mind_daemon import PrivateMindDaemon
 from runtime.public_payload_policy import sanitize_body_payload
 from runtime.public_turn_ledger import PublicTurnLedger
 from runtime.public_turn_runtime import PublicTurnRuntime
@@ -78,7 +75,6 @@ from runtime.stage_dispatcher import StageDispatcher
 from runtime.stage_event_bus import StageEventBus
 from runtime.stage_output import StageOutputPipeline
 from runtime.stage_protocol_adapter import playback_event, show_plan_event, stage_segment_event, stage_state_event
-from runtime.subconscious_loop import SubconsciousLoop as RuntimeSubconsciousLoop
 from runtime.subsystem_health import FailureKind, SubsystemHealthRegistry
 from runtime.subsystem_supervisor import SubsystemSupervisor
 from runtime.thought_model_adapter import RuntimeThoughtModelAdapter
@@ -641,13 +637,9 @@ class CoordinatorBootstrapMixin:
         self.last_signal_snapshot: SignalSnapshot | None = None
         self.last_signal_diff = None
         self.last_observer_frame: ObserverFrame | None = None
-        self.private_mind_daemon = PrivateMindDaemon.from_runtime(
-            runtime_owner=self,
-            llm_service=llm_service,
-            logger=self.logger,
-        )
-        self.private_mind_loop = getattr(self.private_mind_daemon, "loop", None)
-        self.private_mind_surface_queue: list[object] = getattr(self.private_mind_daemon, "surface_queue", []) if self.private_mind_daemon is not None else []
+        self.private_mind_daemon = None
+        self.private_mind_loop = None
+        self.private_mind_surface_queue: list[object] = []
         self.private_mind_speech_bias: dict[str, object] = {}
         self.private_mind_inquiry_plan: list[dict[str, object]] = []
         self.private_mind_active_state: dict[str, object] = {}
@@ -663,50 +655,14 @@ class CoordinatorBootstrapMixin:
         # V44: urge là projection ngắn hạn trên concern/content hiện có, không tạo kho nhớ mới.
         self.expression_urge_runtime = ExpressionUrgeRuntime(self, logger=self.logger)
 
-        # V98: dựng "dây thần kinh" activation dùng chung ở SHADOW MODE.
-        # Chưa thay public pipeline V97; motor chỉ quan sát body/micro/vocal urge.
-        # Mọi nguồn cũ được bridge thành ModulationEvent, không được set field thẳng.
-        from runtime.activation_nervous_system_v98 import (
-            ContinuousDynamicsRuntime,
-            ExpressionMotorV98,
-            HostActivationBridgeV98,
-            SharedActivationBus,
-        )
-        self.shared_activation_bus = SharedActivationBus()
-        self.expression_motor_v98 = ExpressionMotorV98(
-            shadow=True,
-            logger=self.logger,
-        )
-        self.activation_signal_bridge_v98 = HostActivationBridgeV98(self)
-        self.continuous_dynamics_runtime_v98 = ContinuousDynamicsRuntime(
-            self.shared_activation_bus,
-            motor=self.expression_motor_v98,
-            source_provider=self.activation_signal_bridge_v98.collect,
-            logger=self.logger,
-        )
-
-        # V99: activation V98 chỉ là "năng lượng". Tầng này bind năng lượng đó
-        # vào object có provenance (concern/goal/user-model gap/environment). Nó
-        # vẫn shadow: không tạo câu, không gọi LLM/TTS, không cấp quyền SPEAK.
-        from runtime.motivational_focus_v99 import (
-            HostFocusObjectBridgeV99,
-            MotivationalFocusRuntimeV99,
-        )
-        self.focus_object_bridge_v99 = HostFocusObjectBridgeV99(self)
-        self.motivational_focus_runtime_v99 = MotivationalFocusRuntimeV99(
-            self.shared_activation_bus,
-            source_provider=self.focus_object_bridge_v99.collect,
-            logger=self.logger,
-        )
-
-        # V100: từ đây associative-material worker không còn quét context để tự
-        # chọn "nghĩ về cái gì". Authority đọc BoundFocus V99 và chỉ projection
-        # thành CausalMotive; không thread, không LLM, không public writer.
-        from runtime.focus_material_authority_v100 import FocusMaterialAuthorityV100
-        self.focus_material_authority_v100 = FocusMaterialAuthorityV100(
-            self.motivational_focus_runtime_v99,
-            logger=self.logger,
-        )
+        # V98-V103 shadow nervous-system stack retired: single-source state lives in ai_orchestrated.state_reducer.
+        self.shared_activation_bus = None
+        self.expression_motor_v98 = None
+        self.activation_signal_bridge_v98 = None
+        self.continuous_dynamics_runtime_v98 = None
+        self.focus_object_bridge_v99 = None
+        self.motivational_focus_runtime_v99 = None
+        self.focus_material_authority_v100 = None
 
         # V74 Life-Horizon: bốn object tách vai trò rõ ràng. Manager giữ H0-H4,
         # Arbiter chỉ điều chỉnh utility, Courtesy sở hữu quyền giữ lượt, còn
@@ -717,51 +673,15 @@ class CoordinatorBootstrapMixin:
         self.review_lock = ReviewLock(logger=self.logger)
 
         self.inner_diary_persister = InnerDiaryPersister(logger=self.logger)
-        self.private_life_daemon = PrivateLifeDaemon.from_runtime(
-            runtime_owner=self,
-            logger=self.logger,
-        )
-        self.private_life_core = getattr(self.private_life_daemon, "core", None)
+        self.private_life_daemon = None
+        self.private_life_core = None
         # V45: associative seed đi vào một lifecycle material riêng trước khi có
         # quyền thành concern/urge. Đây là projection session-local, không phải DB.
         self.mental_material_runtime = MentalMaterialRuntime(self, logger=self.logger)
-        # V101: production không đưa material expression-ready thẳng sang urge nữa.
-        # PrivateIntentionField tích hợp cùng semantic object qua nhiều tick, giữ
-        # forming/considering/ready/cooling riêng rồi mới projection sang V44 urge.
-        # Không thread, không LLM/TTS và không có public SPEAK authority.
-        from runtime.private_intention_field_v101 import PrivateIntentionFieldV101
-        self.private_intention_runtime_v101 = PrivateIntentionFieldV101(
-            self, logger=self.logger
-        )
-        # V102: semantic commitment không còn được ExpressionUrge tạo tức thời.
-        # Runtime này tích hợp urge qua nhiều tick, giữ hysteresis và chỉ defer
-        # projection khi có hard boundary thật. Không thread/LLM/TTS/public SPEAK.
-        from runtime.expression_commitment_transition_v102 import ExpressionCommitmentTransitionV102
-        self.expression_commitment_transition_v102 = ExpressionCommitmentTransitionV102(
-            self, logger=self.logger
-        )
-        # V103: khi nhiều commitment tự thân đã cùng chín, public competition
-        # không còn được phép flip winner chỉ vì một frame score hơn rất ít.
-        # Workspace này chỉ giữ continuity của competition; nó không tạo motive,
-        # không viết câu và không chạm structured continuation/task lanes.
-        from runtime.expression_competition_workspace_v103 import ExpressionCompetitionWorkspaceV103
-        self.expression_competition_workspace_v103 = ExpressionCompetitionWorkspaceV103(
-            logger=self.logger
-        )
-
-        # V103 FINAL: authority đúng roadmap PDF. Các lớp V99-V103 migration phía
-        # trên vẫn giữ state/compatibility, nhưng normal autonomous action family
-        # giờ do continuous motor sở hữu. Subject/Neuro frame chỉ còn envelope
-        # typed cho downstream V93-V97, không còn vote list speech candidate.
-        from runtime.nervous_system_v103_final import NervousAutonomousAuthorityV103
-        self.nervous_system_v103 = NervousAutonomousAuthorityV103(
-            self.shared_activation_bus,
-            host=self,
-            logger=self.logger,
-        )
-        # Health monitor final đo chính tick V98 thay vì đo một loop khác. Gắn
-        # observer sau construction để V98 không import ngược V103.
-        self.continuous_dynamics_runtime_v98.health_observer = self.nervous_system_v103.health
+        self.private_intention_runtime_v101 = None
+        self.expression_commitment_transition_v102 = None
+        self.expression_competition_workspace_v103 = None
+        self.nervous_system_v103 = None
         self.private_life_surface_queue: list[object] = getattr(self.private_life_daemon, "surface_queue", []) if self.private_life_daemon is not None else []
         self.private_life_digest: dict[str, object] = {}
         self.last_semantic_scene_note: SemanticSceneNote | None = None
@@ -1075,24 +995,6 @@ class CoordinatorBootstrapMixin:
             )
         except Exception as exc:
             self.logger.warning("[browser_bridge] Không khởi động được: %s", exc)
-
-        # Chỉ start dynamics sau khi session clock/world state đã tồn tại. Thread
-        # này local, deterministic, tick 50-100 ms và không gọi provider/LLM.
-        activation_runtime = getattr(self, "continuous_dynamics_runtime_v98", None)
-        if activation_runtime is not None:
-            try:
-                activation_runtime.start()
-            except Exception as exc:
-                self.logger.warning("[v98 activation] Không khởi động được shadow runtime: %s", exc)
-
-        # Focus binding đọc snapshot activation nên start sau V98. Tick chậm hơn
-        # dây thần kinh (mặc định 400 ms), hoàn toàn local và deterministic.
-        focus_runtime = getattr(self, "motivational_focus_runtime_v99", None)
-        if focus_runtime is not None:
-            try:
-                focus_runtime.start()
-            except Exception as exc:
-                self.logger.warning("[v99 focus] Không khởi động được shadow runtime: %s", exc)
 
     def _bootstrap_thought_and_ai(self, *, llm_service) -> None:
         self.thought_model_adapter = RuntimeThoughtModelAdapter.from_env(logger=self.logger)

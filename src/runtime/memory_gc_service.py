@@ -601,15 +601,6 @@ class MemoryGCService:
                 result.notes.append(f"behavior_observations_removed:{result.behavior_removed}")
         except Exception as exc:
             result.warnings.append(f"behavior_compact_failed:{type(exc).__name__}")
-        try:
-            from cortex.private_mind.thought_continuity import ThoughtContinuityStore
-            thoughts = ThoughtContinuityStore(path=os.path.join(base_dir, "thought_stream.jsonl"))
-            report = thoughts.compact()
-            result.thought_removed = int(report.get("removed", 0))
-            if result.thought_removed:
-                result.notes.append(f"thought_stream_removed:{result.thought_removed}")
-        except Exception as exc:
-            result.warnings.append(f"thought_compact_failed:{type(exc).__name__}")
 
     def _compact_anchor_journal(self, result: MemoryGCResult) -> None:
         core_dir = str(os.getenv("ERIS_MEMORY_CORE_DIR", "memory_core"))

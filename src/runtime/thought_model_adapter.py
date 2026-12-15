@@ -20,8 +20,6 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from runtime.private_mind_model_adapter import RuntimePrivateMindModelAdapter
-
 
 def _env_flag(name: str, default: bool) -> bool:
     raw = str(os.getenv(name, "1" if default else "0") or "").strip().lower()
@@ -32,11 +30,11 @@ def _env_flag(name: str, default: bool) -> bool:
 
 @dataclass(slots=True, frozen=True)
 class ThoughtModelAdapterConfig:
-    enabled: bool = field(default_factory=lambda: _env_flag("ERIS_THOUGHT_EVALUATOR_API_ENABLED", False))
-    min_interval_seconds: float = field(default_factory=lambda: float(os.getenv("ERIS_THOUGHT_EVALUATOR_MIN_INTERVAL_SEC", "45") or 45.0))
-    log_api_thoughts: bool = field(default_factory=lambda: _env_flag("ERIS_THOUGHT_EVALUATOR_LOG_API_THOUGHTS", True))
-    provider: str = field(default_factory=lambda: os.getenv("ERIS_PRIVATE_MIND_PROVIDER", "private_mind"))
-    model: str = field(default_factory=lambda: os.getenv("ERIS_PRIVATE_MIND_MODEL", "private_mind"))
+    enabled: bool = False
+    min_interval_seconds: float = 45.0
+    log_api_thoughts: bool = False
+    provider: str = "retired"
+    model: str = "retired"
 
 
 class RuntimeThoughtModelAdapter:
@@ -49,13 +47,8 @@ class RuntimeThoughtModelAdapter:
 
     @classmethod
     def from_env(cls, *, logger: Any = None) -> "RuntimeThoughtModelAdapter | None":
-        config = ThoughtModelAdapterConfig()
-        if not config.enabled:
-            return None
-        private_adapter = RuntimePrivateMindModelAdapter.from_env(logger=logger)
-        if private_adapter is None:
-            return None
-        return cls(config=config, private_adapter=private_adapter, logger=logger)
+        del logger
+        return None
 
     def review(self, payload: Mapping[str, Any]) -> dict[str, Any] | None:
         """Trả schema ThoughtStream đang mong đợi.

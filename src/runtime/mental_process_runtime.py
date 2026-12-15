@@ -17,9 +17,7 @@ from cortex.appetite_system import AppetiteSystem, build_evidence_buffet
 from cortex.connection_drive import ConnectionDrive, ConnectionDriveState
 from cortex.contracts import SubconsciousReport, ThoughtSurface
 from cortex.internal_state import PersistentInternalState
-from cortex.subconscious import build_phase1234567_workers
 from eris_secrets import get_config
-from runtime.subconscious_loop import SubconsciousLoop as RuntimeSubconsciousLoop
 
 SUBCONSCIOUS_LANE2_WORKERS = (
     "user_modeler", "memory_resonator", "goal_simulator", "self_regulator",
@@ -203,27 +201,9 @@ class MentalProcessRuntimeMixin:
         return updated
 
 
-    def _build_subconscious_runtime(self) -> RuntimeSubconsciousLoop | None:
-        try:
-            workers = build_phase1234567_workers(
-                enable_mutation_commit=bool(
-                    get_config(
-                        "subconscious_runtime.lanes.lane5_deep_private_life.allow_mutation_commit",
-                        default=False,
-                    )
-                ),
-                allow_rupture_surface=bool(
-                    get_config(
-                        "subconscious_runtime.lanes.lane5_deep_private_life.allow_rupture_surface",
-                        default=False,
-                    )
-                ),
-            )
-            return RuntimeSubconsciousLoop(workers=workers)
-        except Exception as exc:
-            self.logger.warning("Khong khoi tao duoc subconscious runtime: %s", exc)
-            self.subconscious_runtime_enabled = False
-            return None
+    def _build_subconscious_runtime(self) -> Any:
+        self.subconscious_runtime_enabled = False
+        return None
 
 
     def _subconscious_frame_payload(

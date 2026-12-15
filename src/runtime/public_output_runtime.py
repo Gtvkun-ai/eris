@@ -35,7 +35,6 @@ from cortex.contracts import CognitiveDisturbance, PerceptEvent, SocialPresenceE
 from cortex.internal_state import InternalStateEngine, PersistentInternalState
 from cortex.affective_dynamics import effective_affect_values
 from cortex.micro_policy import MicroLinePolicy, RelationalContext, SemanticRepeatGuard
-from cortex.subconscious import build_phase1234567_workers
 from cortex.self_observation import SelfObservationEngine
 from cortex.self_model import SelfModelEngine
 from cortex.thought_stream import ThoughtStream
@@ -56,8 +55,6 @@ from runtime.loop_guard import RuntimeLoopGuard
 from runtime.model_budget_policy import ModelBudgetPolicy
 from runtime.outcome_observer import OutcomeObserver
 from runtime.policy_settings import RuntimePolicySettings
-from runtime.private_life_daemon import PrivateLifeDaemon
-from runtime.private_mind_daemon import PrivateMindDaemon
 from runtime.public_payload_policy import (
     build_speech_body_payload, speech_body_udp_bytes,
 )
@@ -72,7 +69,6 @@ from runtime.stage_event_bus import StageEventBus
 from runtime.stage_output import StageOutputPipeline
 from runtime.stage_protocol import StageProtocolEvent
 from runtime.stage_protocol_adapter import playback_event, show_plan_event, stage_segment_event, stage_state_event
-from runtime.subconscious_loop import SubconsciousLoop as RuntimeSubconsciousLoop
 from runtime.subsystem_health import FailureKind, SubsystemHealthRegistry
 from runtime.subsystem_supervisor import SubsystemSupervisor
 from runtime.thought_model_adapter import RuntimeThoughtModelAdapter

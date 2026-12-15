@@ -578,22 +578,6 @@ class MaintenanceService:
         result.changed.extend(["private_mind_runtime", "inner_diary"])
 
     def _action_reset_private_life(self, *, result: MaintenanceResult, options: dict[str, Any]) -> None:
-        from cortex.private_life.contracts import PrivateLifeState
-
-        daemon = getattr(self.owner, "private_life_daemon", None)
-        core = getattr(daemon, "core", None)
-        if core is not None:
-            core.state = PrivateLifeState()
-        queue = getattr(daemon, "surface_queue", None)
-        if isinstance(queue, list):
-            queue.clear()
-        store = getattr(daemon, "store", None)
-        if store is not None and callable(getattr(store, "save", None)):
-            store.save(core.state if core is not None else PrivateLifeState())
-        if daemon is not None:
-            daemon.last_digest = {}
-            daemon.last_tick = None
-            daemon.last_tick_at = 0.0
         self.owner.private_life_surface_queue = []
         self.owner.private_life_digest = {}
         result.changed.extend(["private_life_state", "private_life_queue"])
