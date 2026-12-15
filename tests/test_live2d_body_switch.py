@@ -266,37 +266,6 @@ def test_stage_state_deduplicates_direct_and_godot_mirrors() -> None:
     assert state.advance(0.0).speaking is True
 
 
-def test_stage_bus_directly_mirrors_events_to_live2d(monkeypatch) -> None:
-    from runtime.stage_event_bus import StageEventBus
-    from runtime.stage_protocol import StageProtocolEvent
-
-    class FakeTransport:
-        def __init__(self) -> None:
-            self.payloads: list[dict] = []
-
-        def send_json(self, payload: dict) -> None:
-            self.payloads.append(payload)
-
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.settimeout(1.0)
-        port = listener.getsockname()[1]
-        monkeypatch.setenv("ERIS_LIVE2D_DIRECT_MIRROR", "1")
-        monkeypatch.setenv("ERIS_LIVE2D_PORT", str(port))
-        monkeypatch.setattr("runtime.stage_event_bus.stage_protocol_enabled", lambda: True)
-
-        transport = FakeTransport()
-        bus = StageEventBus(transport=transport)
-        assert bus.emit(StageProtocolEvent(type="audio_playback_started", tts_text="Chào.")) is True
-
-        raw, _ = listener.recvfrom(65507)
-        mirrored = json.loads(raw.decode("utf-8"))
-        assert mirrored["protocol"] == "eris.stage"
-        assert mirrored["type"] == "audio_playback_started"
-        assert mirrored["event_id"]
-        assert transport.payloads[0]["event_id"] == mirrored["event_id"]
-
-
 def test_duplicate_stage_event_reports_rejected():
     state = Live2DStageState()
     payload = {

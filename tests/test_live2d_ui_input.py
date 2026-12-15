@@ -81,7 +81,9 @@ def test_live2d_apply_scale_delta_and_clamps(tmp_path, monkeypatch):
     assert renderer._runtime_scale == 0.55
     assert scale_calls[-1] == 0.55
 
-    # Check persistence file
+    # Flush debounced persistence save (0.40s debounce)
+    import time
+    renderer._flush_pending_scale(model, now=time.monotonic() + 1.0)
     saved_file = tmp_path / "live2d_scale.txt"
     assert saved_file.exists()
     assert float(saved_file.read_text().strip()) == 0.55

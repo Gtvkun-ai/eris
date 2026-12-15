@@ -932,18 +932,20 @@ class Live2DRenderer:
 
     def _queue_scale_delta(self, delta: float) -> None:
         if delta:
-            self._pending_scale_delta += float(delta)
+            self._pending_scale_delta = float(getattr(self, "_pending_scale_delta", 0.0)) + float(delta)
 
     def _flush_pending_scale(self, model: Any, now: float) -> None:
         """Gom delta zoom mỗi frame (60 FPS mượt) và debounce resize cửa sổ / ghi file."""
-        delta = self._pending_scale_delta
+        delta = float(getattr(self, "_pending_scale_delta", 0.0))
         self._pending_scale_delta = 0.0
-        receiver_delta = self.receiver.consume_scale_delta()
-        if receiver_delta != 0.0:
-            delta += float(receiver_delta)
-        target_scale = self.receiver.consume_scale()
-        if target_scale is not None:
-            delta = float(target_scale) - self._runtime_scale
+        receiver = getattr(self, "receiver", None)
+        if receiver is not None:
+            receiver_delta = receiver.consume_scale_delta()
+            if receiver_delta != 0.0:
+                delta += float(receiver_delta)
+            target_scale = receiver.consume_scale()
+            if target_scale is not None:
+                delta = float(target_scale) - self._runtime_scale
 
         if abs(delta) >= 1e-4:
             target = max(
@@ -956,12 +958,12 @@ class Live2DRenderer:
                 self._window_resize_due_at = now + 0.18
                 self._scale_save_due_at = now + 0.40
 
-        if self._window_resize_due_at > 0.0 and now >= self._window_resize_due_at:
+        if getattr(self, "_window_resize_due_at", 0.0) > 0.0 and now >= self._window_resize_due_at:
             self._window_resize_due_at = 0.0
             self._sync_window_size_for_scale(self._runtime_scale, model=model)
             self._apply_model_scale_and_offset(model, self._runtime_scale)
 
-        if self._scale_save_due_at > 0.0 and now >= self._scale_save_due_at:
+        if getattr(self, "_scale_save_due_at", 0.0) > 0.0 and now >= self._scale_save_due_at:
             self._scale_save_due_at = 0.0
             save_persisted_scale(self._runtime_scale)
 
