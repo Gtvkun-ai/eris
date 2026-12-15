@@ -129,7 +129,16 @@ class ErisCleanRuntime:
         except OSError:
             pass
 
-    def emit_live2d(self, event_type: str, *, emotion: str = "", motion: str = "", extra: dict[str, Any] | None = None) -> None:
+    def emit_live2d(
+        self,
+        event_type: str,
+        *,
+        emotion: str = "",
+        motion: str = "",
+        turn_id: str = "",
+        status_label: str = "",
+        extra: dict[str, Any] | None = None,
+    ) -> None:
         self._seq += 1
         snap = self.ai_state_reducer.snapshot()
         payload: dict[str, Any] = {
@@ -137,8 +146,10 @@ class ErisCleanRuntime:
             "type": event_type,
             "event_id": f"eris_{self._seq}_{int(time.time() * 1000)}",
             "seq": self._seq,
+            "turn_id": turn_id,
             "emotion": emotion or self._current_expression(),
             "motion": motion,
+            "status_label": status_label,
             "data": {
                 "affect": {
                     "warmth": float(getattr(snap, "warmth", 0.5)),
@@ -152,7 +163,10 @@ class ErisCleanRuntime:
         }
         if extra:
             payload.update(extra)
+        # Send to BOTH Live2D (4252) and Godot RuntimePresence HUD (4242)!
         self.send_udp(self.live2d_addr, payload)
+        if event_type in {"received", "thinking_started", "content_committed", "audio_buffering", "speaking", "audio_playback_done", "thinking_finished"}:
+            self.send_udp(self.godot_addr, payload)
 
     def _current_expression(self) -> str:
         try:
@@ -243,7 +257,8 @@ class ErisCleanRuntime:
     def process_chat_turn(self, user_text: str, *, force_expression: str = "") -> dict[str, Any]:
         with self._turn_lock:
             turn_id = f"turn_{uuid.uuid4().hex[:8]}"
-            self.emit_live2d("thinking_started", emotion=force_expression or "curious")
+            self.emit_live2d("received", emotion=force_expression or "curious", turn_id=turn_id, status_label="Eris đã nghe…")
+            self.emit_live2d("thinking_started", emotion=force_expression or "curious", turn_id=turn_id, status_label="Eris đang suy nghĩ…")
 
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": self._build_system_prompt(user_text)},
@@ -306,7 +321,7 @@ class ErisCleanRuntime:
                 self._history = self._history[-24:]
 
             final_expr = delivery or self._current_expression()
-            self.emit_live2d("studio_cue", emotion=final_expr)
+            self.emit_live2d("speaking", emotion=final_expr, turn_id=turn_id, status_label="Eris đang phát ngôn…")
             self.send_udp(
                 self.godot_addr,
                 {
@@ -322,6 +337,8 @@ class ErisCleanRuntime:
                 tts_text = speech_ja if (speech_ja and os.getenv("ERIS_TTS_LANG", "vi") == "ja") else say_text
                 tts_lang = "ja" if (tts_text == speech_ja and speech_ja) else "vi"
                 self.voice.speak_async(tts_text, turn_id=turn_id, emotion=final_expr, language=tts_lang)
+            else:
+                self.emit_live2d("audio_playback_done", emotion=final_expr, turn_id=turn_id)
 
             return {
                 "turn_id": turn_id,

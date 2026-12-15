@@ -47,16 +47,35 @@ def _pcm24k_to_wav(pcm_bytes: bytes) -> bytes:
     return buf.getvalue()
 
 
-def _acquire_elevenlabs_auth(required_chars: int) -> tuple[str, str, int | None]:
-    # 1. Try ElevenLabs pool DB first
+def _acquire_elevenlabs_auth(
+    required_chars: int,
+    *,
+    exclude_ids: set[int] | None = None,
+    force_refresh: bool = False,
+) -> tuple[str, str, int | None]:
+    # 1. Use GLOBAL_ELEVEN_POOL with automatic Firebase token refresh
     try:
-        from runtime.elevenlabs_pool_db import get_active_bearer_token
+        from runtime.elevenlabs_pool_db import GLOBAL_ELEVEN_POOL
 
-        res = get_active_bearer_token(required_characters=max(1, required_chars))
-        if res and res[0]:
-            return "bearer", str(res[0]), res[1]
-    except Exception:
-        pass
+        acc = GLOBAL_ELEVEN_POOL.get_active_account(
+            required_characters=max(1, required_chars),
+            exclude_account_ids=exclude_ids,
+        )
+        if acc is not None:
+            now = time.time()
+            needs_refresh = (
+                force_refresh
+                or not str(acc.bearer_token or "").strip()
+                or float(acc.bearer_expires_at or 0.0) <= now + 120.0
+            )
+            if needs_refresh:
+                ok, _msg = GLOBAL_ELEVEN_POOL.sync_subscription(acc.id)
+                if ok:
+                    acc = GLOBAL_ELEVEN_POOL.get_account_by_id(acc.id) or acc
+            if acc and str(acc.bearer_token or "").strip():
+                return "bearer", str(acc.bearer_token).strip(), int(acc.id)
+    except Exception as exc:
+        print(f"[Eris][TTS][WARN] Pool lookup error: {exc}", flush=True)
 
     # 2. Fallback to direct secrets/env
     bearer = os.getenv("ELEVENLABS_BEARER_TOKEN") or str(get_secret("ELEVENLABS_BEARER_TOKEN", default="") or "")
@@ -81,22 +100,8 @@ def synthesize_elevenlabs_wav(
 
     v_id = (voice or default_voice_id()).strip()
     m_id = (model or default_model_id()).strip()
-    auth_type, token, _account_id = _acquire_elevenlabs_auth(len(clean))
-
     url = f"https://api.us.elevenlabs.io/v1/text-to-speech/{v_id}/stream"
     params = {"output_format": "pcm_24000"}
-    headers = {
-        "Accept": "application/octet-stream",
-        "Content-Type": "application/json",
-        "Origin": "https://elevenlabs.io",
-        "Referer": "https://elevenlabs.io/",
-        "User-Agent": "Mozilla/5.0",
-    }
-    if auth_type == "bearer":
-        headers["authorization"] = f"Bearer {token}"
-    else:
-        headers["xi-api-key"] = token
-
     payload: dict[str, Any] = {
         "text": clean,
         "model_id": m_id,
@@ -110,9 +115,46 @@ def synthesize_elevenlabs_wav(
     if language_hint in {"vi", "ja", "en"}:
         payload["language_code"] = language_hint
 
-    resp = requests.post(url, params=params, headers=headers, json=payload, timeout=30)
-    resp.raise_for_status()
-    return _pcm24k_to_wav(resp.content)
+    excluded: set[int] = set()
+    last_err: Exception | None = None
+    for attempt in range(3):
+        auth_type, token, account_id = _acquire_elevenlabs_auth(
+            len(clean),
+            exclude_ids=excluded,
+            force_refresh=(attempt > 0),
+        )
+        headers = {
+            "Accept": "application/octet-stream",
+            "Content-Type": "application/json",
+            "Origin": "https://elevenlabs.io",
+            "Referer": "https://elevenlabs.io/",
+            "User-Agent": "Mozilla/5.0",
+        }
+        if auth_type == "bearer":
+            headers["authorization"] = f"Bearer {token}"
+        else:
+            headers["xi-api-key"] = token
+
+        resp = requests.post(url, params=params, headers=headers, json=payload, timeout=30)
+        if resp.status_code == 200:
+            return _pcm24k_to_wav(resp.content)
+
+        last_err = requests.HTTPError(f"{resp.status_code} {resp.reason}: {resp.text[:160]}", response=resp)
+        if account_id is not None and resp.status_code in {401, 403, 429}:
+            try:
+                from runtime.elevenlabs_pool_db import GLOBAL_ELEVEN_POOL
+
+                if resp.status_code == 429:
+                    GLOBAL_ELEVEN_POOL.mark_cooling(account_id, seconds=300.0)
+                excluded.add(account_id)
+            except Exception:
+                pass
+            continue
+        resp.raise_for_status()
+
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError("ElevenLabs synthesis failed")
 
 
 class VoicePlayer:
@@ -202,6 +244,16 @@ class VoicePlayer:
                 )
                 self._send_udp(
                     self.live2d_addr,
+                    {
+                        "protocol": "eris.stage",
+                        "type": "audio_playback_done",
+                        "turn_id": turn_id,
+                        "seq": self._seq,
+                        "emotion": emotion,
+                    },
+                )
+                self._send_udp(
+                    self.godot_addr,
                     {
                         "protocol": "eris.stage",
                         "type": "audio_playback_done",
