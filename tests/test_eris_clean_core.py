@@ -103,8 +103,10 @@ def test_dual_brain_deepseek_delegates_tools_to_gemini_docker(tmp_path: Path) ->
 def test_sentence_streaming_split_and_proactive_no_reply(tmp_path: Path) -> None:
     from runtime.voice_player import _split_tts_sentences
 
-    segs = _split_tts_sentences("おはよう！今日は何をコードしてるの？疲れたら少し休んでね。")
-    assert len(segs) >= 2
+    # Short replies stay as 1 smooth call (no choppy segment jumps); very long replies split cleanly
+    assert len(_split_tts_sentences("おはよう！今日は何をコードしてるの？")) == 1
+    long_jp = "おはよう！今日は何をコードしてるの？" * 15
+    assert len(_split_tts_sentences(long_jp)) >= 2
 
     rt = ErisCleanRuntime(
         workspace_root=tmp_path,

@@ -198,20 +198,22 @@ def _build_wav_lip_sync(pcm_bytes: bytes, sample_rate: int, frame_ms: int = 25) 
     return envelope, shapes, dur_ms
 
 
-def _split_tts_sentences(text: str) -> list[str]:
-    """Split Japanese/Vietnamese text into natural TTS segments for low-latency streaming."""
+def _split_tts_sentences(text: str, *, max_single_chars: int = 220) -> list[str]:
+    """Keep normal replies as ONE smooth ElevenLabs call; only split very long text (>220 chars)."""
     clean = re.sub(r"```.*?```", " ", text or "", flags=re.S)
     clean = " ".join(clean.split()).strip()
     if not clean:
         return []
+    if len(clean) <= max_single_chars:
+        return [clean]
     parts = re.split(r"(?<=[。！？])|(?<=[.!?…])\s+", clean)
     merged: list[str] = []
     for p in parts:
         seg = p.strip()
         if not seg:
             continue
-        if merged and len(merged[-1]) < 14 and len(merged[-1]) + len(seg) < 65:
-            merged[-1] = f"{merged[-1]} {seg}"
+        if merged and len(merged[-1]) + len(seg) <= max_single_chars:
+            merged[-1] = f"{merged[-1]} {seg}" if merged[-1][-1] not in "。！？" else f"{merged[-1]}{seg}"
         else:
             merged.append(seg)
     return merged or [clean]
@@ -361,6 +363,13 @@ class VoicePlayer:
                         import sounddevice as sd
 
                         pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+                        # Soft 10ms fade-in / 15ms fade-out to eliminate click/pop at stream edges
+                        fi = min(int(sr * 0.010), len(pcm) // 4)
+                        fo = min(int(sr * 0.015), len(pcm) // 4)
+                        if fi > 0:
+                            pcm[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)
+                        if fo > 0:
+                            pcm[-fo:] *= np.linspace(1.0, 0.0, fo, dtype=np.float32)
                         sd.play(pcm, samplerate=sr, blocking=True)
                     except Exception as sd_exc:
                         print(f"[Eris][TTS][WARN] sounddevice failed ({sd_exc}), falling back to winsound", flush=True)
