@@ -38,6 +38,8 @@ def test_clean_core_chat_tools_and_infj_soul(tmp_path: Path) -> None:
 
     rt = ErisCleanRuntime(
         workspace_root=tmp_path,
+        godot_port=0,
+        live2d_port=0,
         enable_tts=False,
         enable_ui_confirm=False,
         llm_caller=fake_llm,
@@ -53,6 +55,8 @@ def test_clean_core_chat_tools_and_infj_soul(tmp_path: Path) -> None:
 def test_clean_core_body_interaction_preserves_infj_tiers(tmp_path: Path) -> None:
     rt = ErisCleanRuntime(
         workspace_root=tmp_path,
+        godot_port=0,
+        live2d_port=0,
         enable_tts=False,
         enable_ui_confirm=False,
         llm_caller=lambda _m: '{"kind":"move","say":"Ủa gì vậy?","delivery":"blush_affection"}',
@@ -87,6 +91,8 @@ def test_dual_brain_deepseek_delegates_tools_to_gemini_docker(tmp_path: Path) ->
 
     rt = ErisCleanRuntime(
         workspace_root=tmp_path,
+        godot_port=0,
+        live2d_port=0,
         enable_tts=False,
         enable_ui_confirm=False,
         llm_caller=fake_deepseek,
@@ -110,6 +116,8 @@ def test_sentence_streaming_split_and_proactive_no_reply(tmp_path: Path) -> None
 
     rt = ErisCleanRuntime(
         workspace_root=tmp_path,
+        godot_port=0,
+        live2d_port=0,
         enable_tts=False,
         enable_ui_confirm=False,
         llm_caller=lambda _m: '{"kind":"no_reply"}',

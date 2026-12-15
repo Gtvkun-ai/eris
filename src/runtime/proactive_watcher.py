@@ -107,7 +107,9 @@ class ProactiveWatcher:
             return None
         if self.last_proactive_at > 0.0 and (ts - self.last_proactive_at) < self.cooldown_sec:
             return None
-        if self.runtime._turn_lock.locked():
+        if self.runtime._turn_lock.locked() or self.runtime.voice.is_speaking():
+            return None
+        if (ts - float(getattr(self.runtime.voice, "last_audio_done_at", 0.0))) < 15.0:
             return None
 
         self.last_proactive_at = ts

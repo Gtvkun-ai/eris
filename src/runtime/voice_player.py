@@ -199,8 +199,9 @@ def _build_wav_lip_sync(pcm_bytes: bytes, sample_rate: int, frame_ms: int = 25) 
 
 
 def _split_tts_sentences(text: str, *, max_single_chars: int = 220) -> list[str]:
-    """Keep normal replies as ONE smooth ElevenLabs call; only split very long text (>220 chars)."""
+    """Keep normal replies as ONE smooth ElevenLabs call; strip code & *roleplay* markers."""
     clean = re.sub(r"```.*?```", " ", text or "", flags=re.S)
+    clean = re.sub(r"\*[^*\n]{1,120}\*", " ", clean)
     clean = " ".join(clean.split()).strip()
     if not clean:
         return []
@@ -235,6 +236,10 @@ class VoicePlayer:
         self._lock = threading.Lock()
         self._cancel_event = threading.Event()
         self._seq = 0
+        self.last_audio_done_at = 0.0
+
+    def is_speaking(self) -> bool:
+        return self._lock.locked()
 
     def cancel_current(self) -> None:
         self._cancel_event.set()
@@ -385,6 +390,7 @@ class VoicePlayer:
                             print(f"[Eris][TTS][ERR] winsound failed: {ws_exc}", flush=True)
                             time.sleep(max(0.2, dur_ms / 1000.0))
             finally:
+                self.last_audio_done_at = time.monotonic()
                 pool.shutdown(wait=False)
                 if not bubble_released and callable(on_audio_ready):
                     try:

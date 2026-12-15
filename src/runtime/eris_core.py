@@ -310,6 +310,7 @@ class ErisCleanRuntime:
             'CHỦ ĐỘNG gọi {"kind":"delegate_tools","task":"<mô tả ngắn việc cần kiểm tra>"} hoặc '
             '{"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}}.\n'
             '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>","after":"wait_user|may_continue|continue_self"}.\n'
+            "- LUÔN điền `speech_ja` bằng tiếng Nhật tự nhiên ngắn gọn khớp ý `say` (KHÔNG viết hành động trong dấu `*...*` như `*né nhẹ*` vào `say` hay `speech_ja`).\n"
             '- NHỊP NÓI ĐA LƯỢT (after): Dùng `after="continue_self"` khi muốn nói tiếp ngay 1 ý phụ/nhấn mạnh sau khi nói xong câu này (như kiểu "À mà khoan…"), '
             'hoặc `after="may_continue"` nếu muốn đợi vài giây rồi chêm thêm 1 câu ngắn nếu user chưa đáp; bình thường dùng `after="wait_user"`.\n'
             "- ĐA DẠNG BIỂU CẢM: Đừng lặp mãi `teehee`! Chọn đúng cảm xúc thật của câu nói "
