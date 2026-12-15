@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 from .action import ActionCapability
-from .canvas import CanvasCapability
+from .agent_tools import AgentToolsCapability
 from .research import ResearchCapability, ResearchResult
 from .work import WorkCapability, WorkResult
 
 __all__ = [
     "ActionCapability",
-    "CanvasCapability",
+    "AgentToolsCapability",
     "ResearchCapability",
     "ResearchResult",
     "WorkCapability",

@@ -604,9 +604,8 @@ def _commit_pedagogical_receipt(
 
 
 def _ensure_root_capability_registry(host: Any) -> RootCapabilityRegistry:
-    from runtime.capabilities import ActionCapability, ResearchCapability, WorkCapability
+    from runtime.capabilities import ActionCapability, AgentToolsCapability, ResearchCapability, WorkCapability
     from runtime.conversation.context import RootCapabilityRegistry
-    from runtime.capabilities.canvas import canvas_capability_for_host
 
     work_capability = getattr(host, "work_capability", None)
     if not isinstance(work_capability, WorkCapability):
@@ -634,11 +633,16 @@ def _ensure_root_capability_registry(host: Any) -> RootCapabilityRegistry:
         )
         host.action_capability = action_capability
 
+    agent_tools_capability = getattr(host, "agent_tools_capability", None)
+    if not isinstance(agent_tools_capability, AgentToolsCapability):
+        agent_tools_capability = AgentToolsCapability(logger=getattr(host, "logger", None))
+        host.agent_tools_capability = agent_tools_capability
+
     return RootCapabilityRegistry({
         "work": work_capability,
         "research": research_capability,
         "action": action_capability,
-        "canvas": canvas_capability_for_host(host),
+        "agent_tools": agent_tools_capability,
     })
 
 

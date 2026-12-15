@@ -52,71 +52,11 @@ TOOL_GUIDES: dict[str, str] = {'rich_chat': 'Rich Chat P1 tự dựng document_s
          'chờ user (waiting_user), có thể gọi operation=resume với job_id,answer; không bịa tiến độ. Người '
          'dùng nói chuyện mới không mặc định hủy job; khi thật sự cần hủy, gọi operation=cancel. Work Lane '
          'dùng tools theo từng bước và gửi tiến độ ra Workspace, KHÔNG được tự phát thoại. ',
- 'tutor': 'Capability tutor: chỉ gọi khi cần dạy, kiểm tra hoặc quay lại kiến thức. Đọc learner_belief trong '
-          'kết quả tutor như ước lượng BKT THỬ NGHIỆM, chưa calibrated; không tuyên bố điểm p_known là sự '
-          'thật hoặc chẩn đoán tính cách/năng lực tổng quát. Nếu needs_probe=true, ưu tiên yêu cầu thêm bài '
-          'độc lập thay vì khẳng định đã hiểu; người học có quyền đổi chủ đề, không ép học liên tục. '
-          'Các operation: advise (mặc định); activity với preset=python.range|python.accumulator|python.filter|math.fractions|math.linear|writing.explanation '
-          'mở bài tập. start_path tạo hoặc tiếp tục lộ trình từ yêu cầu học chủ đề mới trong tin user gốc; '
-          'chỉ dùng khi user muốn bắt đầu/đổi môn, có thể unavailable nếu model không lập được kế hoạch. spaces liệt kê môn đã lưu; switch_path,path_id chuyển sang môn user nhắc tên trong tin hiện tại và tiếp tục vị trí cũ. activity '
-          'mở bài dự đoán mã trong Rich Chat; readiness báo module thật. Tin user bắt đầu ERIS_LEARN là '
-          'thao tác nút của bài học: gọi operation=activity_event, backend chỉ đọc event user gốc và tự chấm '
-          'theo khóa đáp án, không nhận answer/correct do Root gán. Bài dự đoán mã không phải chạy Python. '
-          'operation=help với reveal=false|true dành cho yêu cầu gợi ý/lời giải của câu hỏi chat đang chờ; '
-          'gọi help thay vì chấm yêu cầu giúp đỡ như một đáp án. Trạng thái trợ giúp chỉ ghi sau delivery. '
-          'operation=insights,path_id? xem tổng hợp P2 có bằng chứng, điểm cần kiểm tra và lịch ôn; '
-          'dashboard,path_id? chỉ xuất HTML offline khi user yêu cầu bảng tiến độ. Không có server và không live refresh. '
-          'set_retention_mode,mode=fsrs|shadow|heuristic chỉ dùng khi user nói rõ trong tin hiện tại (FSRS phải sẵn sàng); '
-          'preview_expansion,additions,source_refs,reason xem diff bổ sung skill có nguồn; '
-          'apply_expansion chỉ sau khi user xác nhận rõ và có base_revision phù hợp; '
-          'operation=attempts,kp_id? xem bằng chứng; retention,kp_id? xem FSRS shadow; curriculum xem path '
-          'và revision; sources,query,source_ids? tìm trong domain đang học. Nguồn trả về có loại, locator '
-          'và hash; model_summary không phải nguyên văn tài liệu gốc. '
-          'import_notes lưu chính nội dung user hiện tại thành ghi chú; import_source,path chỉ đọc file có '
-          'đường dẫn tuyệt đối do user nêu tường minh trong tin hiện tại, parser PDF tùy chọn có thể unavailable. '
-          'preview_curriculum,path,source_refs,reason trả diff xác định; revise_curriculum thêm base_revision '
-          'từ curriculum/preview để commit. Giữ nguyên skill ID khi chỉ đổi thứ tự; khái niệm đổi nghĩa cần ID mới. '
-          'Mục tiêu mới cần nguồn trong cùng domain. evaluation báo số liệu quan sát, chưa chứng minh cải thiện nhân quả. '
-          'dispute_attempt,attempt_id tạm đưa '
-          'đánh giá bị user phản đối về ungraded; forget_attempt,attempt_id xóa lần làm và chuỗi sửa. '
-          'Chỉ sửa/xóa khi user yêu cầu. Không tự gán correct cho một lần làm bị phản đối. '
-          'QUY TRÌNH SƯ PHẠM VÀ HỌC THỰC CHIẾN (Hands-on Practice & Active Recall): '
-          'Lý thuyết suông không thực hành sẽ khiến người học nhìn xong không đọng lại gì. Khi đồng hành học hoặc khi người học mở một nút kiến thức: '
-          'tuyệt đối không dồn định nghĩa hay giáo trình dài dòng. Hãy biến nó thành thực hành ngay: nêu một tình huống thực tế có bug, một nghịch lý '
-          'hoặc câu đố 1 phút để người học phải tư duy và trả lời ngay trong chat. Lắng nghe câu trả lời, nhận xét sắc sảo và khen/chê chuẩn giọng Eris. '
-          'ĐẶC BIỆT KHI NGƯỜI HỌC MẤT CĂN BẢN / XIN HỌC TỪ ĐẦU Ở MỘT MÔN LỚN NỀN TẢNG (như Spring Bean, IoC/DI, OOP, Concurrency...): '
-          'tuyệt đối KHÔNG từ chối giáo trình dài hạn. Trao trực giác mức zero trực quan, có thể kèm 1 câu hỏi chẩn đoán để đo nền tảng, '
-          'đồng thời thúc ép người học mở ngay Learning Canvas để xem nhánh đầu tiên. Khi người dùng yêu cầu tác vụ tạo dựng nặng cần thời gian xử lý: '
-          'dùng quy trình 2 nhịp (Nhịp 1: move after=continue_self câu thoại ngắn báo đã hiểu và đang xử lý; Nhịp 2 continuation_due: gọi capability tutor/canvas rồi move after=wait_user). '
-          'Khi trình bày công thức toán nhiều bước, viết bằng LaTeX ngay trong say (\\\\(\\frac{a}{b}\\\\) cho phân số, \\\\[...\\\\] cho khối công thức). '}
-
-
-TOOL_GUIDES["canvas"] = (
-    "Canvas P3.7 — Root chỉ nhận learning_brief: tối đa 4 tiêu đề môn và nhánh ngắn. Không gọi snapshot/full graph nếu không cần. Khi người dùng muốn tạo môn/bản đồ mới, "
-    "Root gọi operation=graph_create,title. Nếu Learning đang đóng, chỉ lưu môn và job deferred; Gemini CHƯA chạy. Khi người dùng mở và chọn môn, job mới chạy để dựng 2–4 nhánh "
-    "và trả learning_job={job_id,status=deferred|queued}; nếu deferred hãy nói 'Đã lưu môn, khi bạn mở Learning tôi sẽ tạo vài nhánh'. Nếu queued có thể nói 'Tôi đang dựng vài nhánh, "
-    "xong tôi báo' mà KHÔNG khẳng định đã xong khi Gemini chưa trả. "
-    "Khi người học kêu mất căn bản hoặc xin học từ đầu ở một chủ đề/môn nền tảng lớn (như Bean/IoC, OOP, Concurrency...), Root PHẢI chủ động gọi operation=graph_create (ví dụ title='Spring Bean & Dependency Injection') hoặc mở bài có sẵn (như operation=open_group,group_id=java-di). Đồng thời trong lời nói phải giải thích trực giác zero-level và dứt khoát thúc ép người học mở Learning Canvas lên xem ngay nhánh đầu tiên, vì mở panel thì bản đồ bài bản mới kích hoạt và người học mới có móng vững chắc để học tiếp. "
-    "operation=learning_brief đọc tóm tắt ngắn; learning_history hoặc snapshot_full chỉ truy xuất khi người dùng thực sự hỏi chi tiết. "
-    "Nếu môn đã tồn tại, graph_create trả existing=true và KHÔNG tạo trùng; hãy dùng operation=library "
-    "hoặc operation=learning_history xem danh sách, các nút gần đây, trạng thái và lịch sử. "
-    "operation=graph_resume,group_id mở lại đúng nhánh đang học; operation=graph_select,group_id,node_id? "
-    "chỉ đổi màn hình khi user muốn. operation=graph_expand,group_id,parent_id,nodes=[{title,summary?},...] "
-    "bổ sung nhánh đã nghiên cứu; operation=graph_prefetch,group_id,node_id chỉ queue nếu panel mở; khi đóng lưu job deferred. "
-    "Gemini tạo nháp tối đa 4 nhánh trước mắt, một tầng ẩn; không tạo 30 nhánh. "
-    "Nhận tutor_result canvas_action=graph_ready/job_id khi Gemini hoàn tất thì Root QUYẾT ĐỊNH "
-    "có nên nói 'Tôi dựng xong phần đầu, mở Learning xem nhé' dựa vào lượt user mới/độ bận. "
-    "graph_failed nói thật chưa tạo được, không báo thành công; KHÔNG ép panel tự mở. "
-    "Nội dung graph là nháp, không phải mastery. Nhánh được mở mới chỉ là exploring, "
-    "đánh dấu đã xem chỉ khi user bấm; practiced chỉ từ bài tập được ghi nhận; "
-    "mastered chỉ từ LearningCore/evidence có thẩm quyền. Không gán mastery tùy tiện. "
-    "Khi có tutor_result canvas_action=graph_select, người học vừa chọn nhánh: "
-    "có thể nghiên cứu sâu đúng nhánh thay vì toàn cây; Writer trò chuyện không tự duyệt Gemini. "
-    "operation=snapshot đọc trạng thái, operation=open_group,group_id=java-di mở bài Java cũ; "
-    "operation=focus,node_id đề xuất focus Java; operation=accept_focus,node_id,base_revision "
-    "chỉ khi user_turn yêu cầu. Khi người dùng yêu cầu xoá môn học (ví dụ không muốn học môn đó nữa, 'xoá cho tôi môn java dependency', 'xoá môn này đi'): gọi operation=graph_delete với group_id hoặc title môn học cần xoá. Sau khi xoá thành công, xác nhận tự nhiên với người học rằng môn học đã được xoá sạch khỏi Learning Canvas, tuyệt đối KHÔNG từ chối hay nói rằng mình không có quyền xoá. Root giữ quyền nói và không phát lại kết quả đã lỗi thời."
-)
-
+ 'agent_tools': 'Capability agent_tools: công cụ Agent hiện đại của Eris (đọc file/thư mục/tìm kiếm code trên máy, '
+                'xem tên cửa sổ & chụp màn hình hiện tại, tải URL web, đọc SKILL.md, và gọi MCP server trong '
+                'config/mcp_servers.json). Gọi với arguments={tool: list|list_dir|read_file|search_files|'
+                'capture_screen|fetch_url|read_skill|<mcp_tool>, args:{...}}. Không tự bịa nội dung file chưa đọc; '
+                'thao tác ghi file/chạy shell bị khóa an toàn mặc định cho tới khi user xác nhận.'}
 
 
 def read_tool_guide(name: str) -> dict:
