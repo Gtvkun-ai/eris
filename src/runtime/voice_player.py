@@ -1,0 +1,212 @@
+# -*- coding: utf-8 -*-
+"""Lean ElevenLabs v3 TTS synthesizer & non-blocking Windows speaker player.
+
+Uses `runtime.elevenlabs_pool_db` directly (zero legacy bloat) and streams audio_start /
+audio_playback_done events to both Godot (4242) and Live2D (4252).
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import socket
+import threading
+import time
+import wave
+from typing import Any
+
+import requests
+
+from eris_secrets import get_config, get_secret
+
+
+def default_voice_id() -> str:
+    return (
+        os.getenv("ERIS_ELEVENLABS_VOICE_ID")
+        or str(get_config("tts.elevenlabs_voice_id", default="") or "")
+        or "fUjY9K2nAIwlALOwSiwc"
+    ).strip()
+
+
+def default_model_id() -> str:
+    return (
+        os.getenv("ERIS_ELEVENLABS_MODEL_ID")
+        or str(get_config("tts.elevenlabs_model_id", default="") or "")
+        or "eleven_v3"
+    ).strip()
+
+
+def _pcm24k_to_wav(pcm_bytes: bytes) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def _acquire_elevenlabs_auth(required_chars: int) -> tuple[str, str, int | None]:
+    # 1. Try ElevenLabs pool DB first
+    try:
+        from runtime.elevenlabs_pool_db import get_active_bearer_token
+
+        res = get_active_bearer_token(required_characters=max(1, required_chars))
+        if res and res[0]:
+            return "bearer", str(res[0]), res[1]
+    except Exception:
+        pass
+
+    # 2. Fallback to direct secrets/env
+    bearer = os.getenv("ELEVENLABS_BEARER_TOKEN") or str(get_secret("ELEVENLABS_BEARER_TOKEN", default="") or "")
+    if bearer.strip():
+        return "bearer", bearer.strip(), None
+    api_key = os.getenv("ELEVENLABS_API_KEY") or str(get_secret("ELEVENLABS_API_KEY", default="") or "")
+    if api_key.strip():
+        return "api_key", api_key.strip(), None
+    raise RuntimeError("Missing ElevenLabs token/pool account")
+
+
+def synthesize_elevenlabs_wav(
+    text: str,
+    *,
+    voice: str = "",
+    model: str = "",
+    language_hint: str = "vi",
+) -> bytes:
+    clean = re.sub(r"```.*?```", " ", text or "", flags=re.S).strip()
+    if not clean:
+        raise ValueError("Empty TTS text")
+
+    v_id = (voice or default_voice_id()).strip()
+    m_id = (model or default_model_id()).strip()
+    auth_type, token, _account_id = _acquire_elevenlabs_auth(len(clean))
+
+    url = f"https://api.us.elevenlabs.io/v1/text-to-speech/{v_id}/stream"
+    params = {"output_format": "pcm_24000"}
+    headers = {
+        "Accept": "application/octet-stream",
+        "Content-Type": "application/json",
+        "Origin": "https://elevenlabs.io",
+        "Referer": "https://elevenlabs.io/",
+        "User-Agent": "Mozilla/5.0",
+    }
+    if auth_type == "bearer":
+        headers["authorization"] = f"Bearer {token}"
+    else:
+        headers["xi-api-key"] = token
+
+    payload: dict[str, Any] = {
+        "text": clean,
+        "model_id": m_id,
+        "voice_settings": {
+            "stability": 0.5,
+            "similarity_boost": 0.78,
+            "style": 0.35,
+            "use_speaker_boost": True,
+        },
+    }
+    if language_hint in {"vi", "ja", "en"}:
+        payload["language_code"] = language_hint
+
+    resp = requests.post(url, params=params, headers=headers, json=payload, timeout=30)
+    resp.raise_for_status()
+    return _pcm24k_to_wav(resp.content)
+
+
+class VoicePlayer:
+    """Async TTS playback with Godot + Live2D UDP lip-sync lifecycle events."""
+
+    def __init__(
+        self,
+        *,
+        godot_host: str = "127.0.0.1",
+        godot_port: int = 4242,
+        live2d_host: str = "127.0.0.1",
+        live2d_port: int = 4252,
+    ) -> None:
+        self.godot_addr = (godot_host, godot_port)
+        self.live2d_addr = (live2d_host, live2d_port)
+        self._lock = threading.Lock()
+        self._seq = 0
+
+    def _send_udp(self, addr: tuple[str, int], payload: dict[str, Any]) -> None:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.sendto(json.dumps(payload, ensure_ascii=False).encode("utf-8"), addr)
+        except OSError:
+            pass
+
+    def speak_async(self, text: str, *, turn_id: str, emotion: str = "calm", language: str = "vi") -> None:
+        clean = re.sub(r"```.*?```", " ", text or "", flags=re.S).strip()
+        if not clean:
+            return
+        threading.Thread(
+            target=self._speak_worker,
+            args=(clean, turn_id, emotion, language),
+            daemon=True,
+        ).start()
+
+    def _speak_worker(self, text: str, turn_id: str, emotion: str, language: str) -> None:
+        with self._lock:
+            try:
+                wav_bytes = synthesize_elevenlabs_wav(text, language_hint=language)
+            except Exception as exc:
+                print(f"[Eris][TTS] Skip playback: {exc}", flush=True)
+                return
+
+            with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                dur_ms = (wf.getnframes() / max(1.0, float(wf.getframerate()))) * 1000.0
+
+            self._seq += 1
+            self._send_udp(
+                self.godot_addr,
+                {
+                    "type": "tts_event",
+                    "event_type": "audio_start",
+                    "turn_id": turn_id,
+                    "segment_id": 0,
+                    "segment_count": 1,
+                    "audio_duration_ms": round(dur_ms, 1),
+                },
+            )
+            self._send_udp(
+                self.live2d_addr,
+                {
+                    "protocol": "eris.stage",
+                    "type": "audio_playback_started",
+                    "turn_id": turn_id,
+                    "seq": self._seq,
+                    "emotion": emotion,
+                    "speech_text": text[:240],
+                },
+            )
+            try:
+                import winsound
+
+                winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+            except Exception:
+                time.sleep(max(0.2, dur_ms / 1000.0))
+            finally:
+                self._seq += 1
+                self._send_udp(
+                    self.godot_addr,
+                    {
+                        "type": "tts_event",
+                        "event_type": "audio_playback_done",
+                        "turn_id": turn_id,
+                        "segment_id": 0,
+                        "segment_count": 1,
+                    },
+                )
+                self._send_udp(
+                    self.live2d_addr,
+                    {
+                        "protocol": "eris.stage",
+                        "type": "audio_playback_done",
+                        "turn_id": turn_id,
+                        "seq": self._seq,
+                        "emotion": emotion,
+                    },
+                )

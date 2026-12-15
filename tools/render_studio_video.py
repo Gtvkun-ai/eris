@@ -152,10 +152,10 @@ def _wav_bytes_to_float_mono(wav_bytes: bytes, target_sr: int = SAMPLE_RATE) -> 
 
 
 def _synthesize_all_beats(beats: list[dict[str, Any]]) -> tuple[np.ndarray, list[dict[str, Any]]]:
-    import runtime.tts_engine as tts_engine
+    from runtime.voice_player import default_model_id, default_voice_id, synthesize_elevenlabs_wav
 
-    voice = tts_engine._voice()
-    model = tts_engine._model()
+    voice = default_voice_id()
+    model = default_model_id()
     print(f"[StudioRender][1/4] ElevenLabs TTS | voice={voice} | model={model}", flush=True)
 
     chunks: list[np.ndarray] = []
@@ -170,11 +170,10 @@ def _synthesize_all_beats(beats: list[dict[str, Any]]) -> tuple[np.ndarray, list
     for idx, beat in enumerate(beats):
         text = beat["speech"]
         print(f"  -> Synthesizing beat {idx + 1}/{len(beats)} ({beat['id']})...", flush=True)
-        wav_bytes = tts_engine._synthesize_elevenlabs_wav(
+        wav_bytes = synthesize_elevenlabs_wav(
             text=text,
             voice=voice,
             model=model,
-            prosody_plan=None,
             language_hint="vi",
         )
         samples = _wav_bytes_to_float_mono(wav_bytes, SAMPLE_RATE)

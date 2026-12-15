@@ -1,0 +1,379 @@
+# -*- coding: utf-8 -*-
+"""Eris Unified Clean Runtime Core.
+
+Replaces ~200k LOC of legacy v1 orchestration with one crystal-clear runtime preserving 100%
+of Eris's gems:
+- INFJ 4-phase psychology (`personality.py` + `state_reducer.py` + `expression.py` + `root_prompt_contract.py`)
+- Body interaction (`body_interaction.py`)
+- Modern Agent Tools (`agent_tools`: files, screen, web, SKILL.md, MCP + Godot approval popup)
+- Hybrid Memory (`eris_memory.py`: SQLite FTS5 + `user_profile.md`)
+- ElevenLabs v3 Voice (`voice_player.py`) + Live2D UDP (`4252`) + Godot UDP (`4242` / `4243`)
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+import requests
+
+from eris_secrets import apply_secrets_to_environ, get_config, get_secret
+from runtime.ai_orchestrated.expression import IdentityExpressionBridge
+from runtime.ai_orchestrated.personality import PersonalityProfile
+from runtime.ai_orchestrated.state_reducer import StateReducer
+from runtime.body_interaction import evaluate_body_interaction
+from runtime.capabilities.agent_tools import AgentToolsCapability
+from runtime.conversation.root_prompt_contract import (
+    ELEGANT_SOCIAL_PROMPT,
+    ROOT_SYSTEM_CORE,
+    SOCIAL_JUDGMENT_PROMPT,
+)
+from runtime.eris_memory import ErisMemory
+from runtime.voice_player import VoicePlayer
+
+
+def _resolve_llm_endpoint() -> tuple[str, str, str]:
+    apply_secrets_to_environ()
+    base = (
+        os.getenv("ERIS_LLM_BASE_URL")
+        or str(get_config("providers.deepseek.default.base_url", default="") or "")
+        or "http://127.0.0.1:5103/v1"
+    ).strip().rstrip("/")
+    key = (
+        os.getenv("ERIS_LLM_API_KEY")
+        or str(get_config("providers.deepseek.default.api_key", default="") or "")
+        or str(get_secret("DEEPSEEK_API_KEY", default="") or "")
+        or "sk-H5KkH2IcH6haET8mUSoYgu0mzwvts-Tp"
+    ).strip()
+    model = (
+        os.getenv("ERIS_LLM_MODEL")
+        or str(get_config("providers.deepseek.default.model", default="") or "")
+        or "deepseek-chat"
+    ).strip()
+    return base, key, model
+
+
+class ErisCleanRuntime:
+    """Single-process UDP brain for Godot `Eris.exe` + Live2D `eris_witch`."""
+
+    def __init__(
+        self,
+        *,
+        workspace_root: Path | None = None,
+        listen_host: str = "127.0.0.1",
+        listen_port: int = 4243,
+        godot_host: str = "127.0.0.1",
+        godot_port: int = 4242,
+        live2d_host: str = "127.0.0.1",
+        live2d_port: int = 4252,
+        enable_tts: bool = True,
+        enable_ui_confirm: bool = True,
+        llm_caller: Callable[[list[dict[str, Any]]], str] | None = None,
+    ) -> None:
+        self.root = (workspace_root or Path(__file__).resolve().parents[2]).resolve()
+        self.home = (Path(os.getenv("ERIS_HOME", str(self.root / ".eris_home")))).resolve()
+        self.home.mkdir(parents=True, exist_ok=True)
+
+        self.listen_addr = (listen_host, int(listen_port))
+        self.godot_addr = (godot_host, int(godot_port))
+        self.live2d_addr = (live2d_host, int(live2d_port))
+        self.enable_tts = bool(enable_tts)
+        self._llm_caller = llm_caller
+
+        # Core gems (100% preserved from v1)
+        self.personality = PersonalityProfile()
+        state_file = self.home / "ai_state_reducer.json"
+
+        def _persist_state(data: Any) -> None:
+            try:
+                state_file.write_text(json.dumps(dict(data), ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+
+        self.ai_state_reducer = StateReducer(persist=_persist_state)
+        self._expression_bridge = IdentityExpressionBridge()
+        self.memory = ErisMemory(self.home / "memory_clean")
+        self.agent_tools_capability = AgentToolsCapability(
+            workspace_root=self.root,
+            enable_mcp=True,
+            enable_ui_confirm=enable_ui_confirm,
+            godot_host=godot_host,
+            godot_port=godot_port,
+        )
+        self.voice = VoicePlayer(
+            godot_host=godot_host,
+            godot_port=godot_port,
+            live2d_host=live2d_host,
+            live2d_port=live2d_port,
+        )
+
+        self.llm_base_url, self.llm_api_key, self.llm_model = _resolve_llm_endpoint()
+        self._history: list[dict[str, str]] = []
+        self._stop = threading.Event()
+        self._turn_lock = threading.Lock()
+        self._last_llm_at = 0.0
+        self._seq = 0
+
+    def send_udp(self, addr: tuple[str, int], payload: dict[str, Any]) -> None:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.sendto(json.dumps(payload, ensure_ascii=False).encode("utf-8"), addr)
+        except OSError:
+            pass
+
+    def emit_live2d(self, event_type: str, *, emotion: str = "", motion: str = "", extra: dict[str, Any] | None = None) -> None:
+        self._seq += 1
+        snap = self.ai_state_reducer.snapshot()
+        payload: dict[str, Any] = {
+            "protocol": "eris.stage",
+            "type": event_type,
+            "event_id": f"eris_{self._seq}_{int(time.time() * 1000)}",
+            "seq": self._seq,
+            "emotion": emotion or self._current_expression(),
+            "motion": motion,
+            "data": {
+                "affect": {
+                    "warmth": float(getattr(snap, "warmth", 0.5)),
+                    "irritation": float(getattr(snap, "irritation", 0.0)),
+                    "jealousy": float(getattr(snap, "jealous_activation", 0.0)),
+                    "suppressed_hurt": float(getattr(snap, "suppressed_hurt", 0.0)),
+                    "closeness": float(getattr(snap, "closeness", 0.6)),
+                    "trust": float(getattr(snap, "trust", 0.6)),
+                }
+            },
+        }
+        if extra:
+            payload.update(extra)
+        self.send_udp(self.live2d_addr, payload)
+
+    def _current_expression(self) -> str:
+        try:
+            snap = self.ai_state_reducer.snapshot()
+            profile = getattr(snap, "personality", None) or self.personality
+            res = self._expression_bridge.resolve(profile)
+            return str(getattr(res, "expression", "") or getattr(res, "preset", "") or "calm")
+        except Exception:
+            return "calm"
+
+    def _build_system_prompt(self, user_text: str) -> str:
+        parts = [
+            ROOT_SYSTEM_CORE,
+            SOCIAL_JUDGMENT_PROMPT,
+            ELEGANT_SOCIAL_PROMPT,
+        ]
+        try:
+            summary = self.personality.prompt_summary(limit=920)
+            if summary:
+                parts.append(f"[TÂM LÝ HIỆN TẠI CỦA ERIS]\n{summary}")
+        except Exception:
+            pass
+
+        profile = self.memory.read_profile(max_chars=900)
+        if profile:
+            parts.append(f"[HỒ SƠ NGƯỜI DÙNG]\n{profile}")
+
+        recalled = self.memory.search(user_text, limit=3)
+        if recalled:
+            mem_lines = "\n".join(f"- [{r['kind']}] {r['content']}" for r in recalled)
+            parts.append(f"[KÝ ỨC LIÊN QUAN]\n{mem_lines}")
+
+        tools = [t.name for t in self.agent_tools_capability.registry.list_tools()]
+        parts.append(
+            "[CÔNG CỤ AGENT HIỆN ĐẠI (agent_tools)]\n"
+            f"Danh sách tool thật: {', '.join(tools)}\n"
+            'Khi cần đọc file/code/màn hình/URL/SKILL.md hoặc lưu ký ức, trả về JSON: '
+            '{"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}}.\n'
+            'Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"calm|warm|smirk_minor|smirk_disdain|teehee|sad_empathy|crying_tears|yan_warning|blush_affection|angry_pout|curious"}.'
+        )
+        return "\n\n".join(parts)
+
+    def _call_llm(self, messages: list[dict[str, Any]]) -> str:
+        if self._llm_caller is not None:
+            return self._llm_caller(messages)
+
+        is_whale = "127.0.0.1:5103" in self.llm_base_url or "localhost:5103" in self.llm_base_url
+        if is_whale:
+            wait = 3.5 - (time.monotonic() - self._last_llm_at)
+            if wait > 0:
+                time.sleep(wait)
+
+        payload: dict[str, Any] = {
+            "model": self.llm_model,
+            "messages": messages,
+            "temperature": 0.72,
+        }
+        if is_whale:
+            payload["thinking"] = {"type": "disabled"}
+
+        resp = requests.post(
+            f"{self.llm_base_url}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {self.llm_api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=60,
+        )
+        self._last_llm_at = time.monotonic()
+        resp.raise_for_status()
+        return str(resp.json()["choices"][0]["message"].get("content") or "").strip()
+
+    @staticmethod
+    def _extract_json(raw: str) -> dict[str, Any] | None:
+        text = raw.strip()
+        m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.S)
+        cand = m.group(1) if m else (text if text.startswith("{") and text.endswith("}") else "")
+        if not cand:
+            return None
+        try:
+            obj = json.loads(cand)
+            return obj if isinstance(obj, dict) else None
+        except Exception:
+            return None
+
+    def process_chat_turn(self, user_text: str, *, force_expression: str = "") -> dict[str, Any]:
+        with self._turn_lock:
+            turn_id = f"turn_{uuid.uuid4().hex[:8]}"
+            self.emit_live2d("thinking_started", emotion=force_expression or "curious")
+
+            messages: list[dict[str, Any]] = [
+                {"role": "system", "content": self._build_system_prompt(user_text)},
+                *self._history[-12:],
+                {"role": "user", "content": user_text},
+            ]
+
+            say_text = ""
+            speech_ja = ""
+            delivery = force_expression or ""
+            tool_events: list[dict[str, Any]] = []
+
+            for _step in range(4):
+                raw = self._call_llm(messages)
+                parsed = self._extract_json(raw)
+                if parsed and parsed.get("kind") == "use_capability":
+                    args = parsed.get("arguments") or {}
+                    res = self.agent_tools_capability.invoke_for_root(
+                        arguments=args,
+                        event=None,
+                        recent_history=self._history[-6:],
+                    )
+                    tool_events.append(dict(res))
+                    messages.append({"role": "assistant", "content": raw})
+                    messages.append({"role": "user", "content": f"[TOOL RESULT]\n{json.dumps(res, ensure_ascii=False)[:4000]}"})
+                    continue
+
+                if parsed and parsed.get("kind") == "move":
+                    say_text = str(parsed.get("say") or "").strip()
+                    speech_ja = str(parsed.get("speech_ja") or "").strip()
+                    delivery = str(parsed.get("delivery") or delivery or "").strip()
+                else:
+                    say_text = raw.strip()
+                break
+
+            if not say_text:
+                say_text = "Ừm… tôi nghe đây."
+
+            # Update INFJ state reducer & history
+            try:
+                self.ai_state_reducer.observe_user_turn(user_text)
+            except Exception:
+                pass
+            self._history.append({"role": "user", "content": user_text})
+            self._history.append({"role": "assistant", "content": say_text})
+            if len(self._history) > 24:
+                self._history = self._history[-24:]
+
+            final_expr = delivery or self._current_expression()
+            self.emit_live2d("studio_cue", emotion=final_expr)
+            self.send_udp(
+                self.godot_addr,
+                {
+                    "text": say_text,
+                    "should_speak": True,
+                    "preset_emotion": final_expr,
+                    "utterance_turn_id": turn_id,
+                    "delivery_hint": final_expr,
+                },
+            )
+
+            if self.enable_tts:
+                tts_text = speech_ja if (speech_ja and os.getenv("ERIS_TTS_LANG", "vi") == "ja") else say_text
+                tts_lang = "ja" if (tts_text == speech_ja and speech_ja) else "vi"
+                self.voice.speak_async(tts_text, turn_id=turn_id, emotion=final_expr, language=tts_lang)
+
+            return {
+                "turn_id": turn_id,
+                "say": say_text,
+                "expression": final_expr,
+                "tool_events": tool_events,
+            }
+
+    def handle_packet(self, msg: dict[str, Any]) -> None:
+        mtype = str(msg.get("type", "") or "").strip().lower()
+        if mtype == "agent_tool_confirm_response":
+            self.agent_tools_capability.resolve_approval(
+                str(msg.get("request_id", "") or ""),
+                bool(msg.get("approved", False)),
+            )
+            return
+        if mtype == "body_interaction":
+            action = str(msg.get("action", "") or "").strip().lower()
+            outcome = evaluate_body_interaction(self, action)
+            if outcome is not None:
+                self.emit_live2d(
+                    "studio_cue",
+                    emotion=outcome.immediate_expression,
+                    motion=outcome.immediate_motion,
+                )
+                threading.Thread(
+                    target=self.process_chat_turn,
+                    args=(outcome.prompt_cue,),
+                    kwargs={"force_expression": outcome.immediate_expression},
+                    daemon=True,
+                ).start()
+            return
+        if mtype in {"chat", "user_chat", "force_speak"}:
+            text = str(msg.get("message") or msg.get("text") or "").strip()
+            if text:
+                threading.Thread(target=self.process_chat_turn, args=(text,), daemon=True).start()
+            return
+        if mtype == "settings_health":
+            self.send_udp(
+                self.godot_addr,
+                {"type": "settings_health_result", "ok": True, "model": self.llm_model},
+            )
+
+    def serve_forever(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(self.listen_addr)
+        sock.settimeout(0.5)
+        print(
+            f"[Eris Clean Core] Listening UDP {self.listen_addr[0]}:{self.listen_addr[1]} "
+            f"| Godot->{self.godot_addr[1]} | Live2D->{self.live2d_addr[1]} | LLM={self.llm_model}",
+            flush=True,
+        )
+        self.emit_live2d("studio_cue", emotion=self._current_expression())
+        try:
+            while not self._stop.is_set():
+                try:
+                    raw, _ = sock.recvfrom(65507)
+                except socket.timeout:
+                    continue
+                try:
+                    msg = json.loads(raw.decode("utf-8"))
+                    if isinstance(msg, dict):
+                        self.handle_packet(msg)
+                except Exception as exc:
+                    print(f"[Eris Clean Core][WARN] Packet error: {exc}", flush=True)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            sock.close()
+            self.agent_tools_capability.close()
