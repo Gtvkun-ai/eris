@@ -157,6 +157,46 @@ def synthesize_elevenlabs_wav(
     raise RuntimeError("ElevenLabs synthesis failed")
 
 
+def _build_wav_lip_sync(pcm_bytes: bytes, sample_rate: int, frame_ms: int = 25) -> tuple[list[float], list[float], int]:
+    """Extract per-frame RMS openness (`audio_envelope`) and vowel brightness (`audio_mouth_shape`: o/u -> a -> i/e)."""
+    import numpy as np
+
+    samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+    total = len(samples)
+    if total == 0 or sample_rate <= 0:
+        return [], [], 0
+    dur_ms = int(round((total / float(sample_rate)) * 1000.0))
+    step = max(1, int(round(sample_rate * (frame_ms / 1000.0))))
+    n_frames = min(2400, max(1, int((total + step - 1) // step)))
+
+    raw_rms = np.zeros(n_frames, dtype=np.float32)
+    raw_zcr = np.zeros(n_frames, dtype=np.float32)
+    for i in range(n_frames):
+        seg = samples[i * step : min(total, (i + 1) * step)]
+        if len(seg) == 0:
+            continue
+        raw_rms[i] = float(np.sqrt(np.mean(seg * seg)))
+        if len(seg) > 1:
+            zc = float(np.mean((seg[:-1] * seg[1:]) < 0.0))
+            raw_zcr[i] = zc
+
+    peak = float(np.percentile(raw_rms, 95)) if n_frames > 4 else float(np.max(raw_rms))
+    scale = max(peak, 0.06)
+    envelope: list[float] = []
+    shapes: list[float] = []
+    cur_env = 0.0
+    for i in range(n_frames):
+        norm = max(0.0, (float(raw_rms[i]) - 0.008) / scale)
+        target = min(0.90, (norm ** 0.78) * 0.88)
+        alpha = 0.68 if target > cur_env else 0.40
+        cur_env = cur_env + (target - cur_env) * alpha
+        envelope.append(round(cur_env, 3))
+        # Map zero-crossing rate -> vowel width [0.0=rounded o/u .. 0.5=a .. 1.0=wide i/e]
+        shape = max(0.0, min(1.0, (float(raw_zcr[i]) - 0.03) / 0.22))
+        shapes.append(round(shape, 3))
+    return envelope, shapes, dur_ms
+
+
 class VoicePlayer:
     """Async TTS playback with Godot + Live2D UDP lip-sync lifecycle events."""
 
@@ -180,34 +220,60 @@ class VoicePlayer:
         except OSError:
             pass
 
-    def speak_async(self, text: str, *, turn_id: str, emotion: str = "calm", language: str = "vi") -> None:
+    def speak_async(
+        self,
+        text: str,
+        *,
+        turn_id: str,
+        emotion: str = "calm",
+        language: str = "ja",
+        on_audio_ready: Any = None,
+    ) -> None:
         clean = re.sub(r"```.*?```", " ", text or "", flags=re.S).strip()
         if not clean:
+            if callable(on_audio_ready):
+                on_audio_ready(0.0)
             return
         threading.Thread(
             target=self._speak_worker,
-            args=(clean, turn_id, emotion, language),
+            args=(clean, turn_id, emotion, language, on_audio_ready),
             daemon=True,
         ).start()
 
-    def _speak_worker(self, text: str, turn_id: str, emotion: str, language: str) -> None:
+    def _speak_worker(
+        self,
+        text: str,
+        turn_id: str,
+        emotion: str,
+        language: str,
+        on_audio_ready: Any = None,
+    ) -> None:
         with self._lock:
             t0 = time.monotonic()
             try:
                 wav_bytes = synthesize_elevenlabs_wav(text, language_hint=language)
             except Exception as exc:
                 print(f"[Eris][TTS] Skip playback: {exc}", flush=True)
+                if callable(on_audio_ready):
+                    on_audio_ready(0.0)
                 return
 
             with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
                 sr = wf.getframerate()
                 frames = wf.readframes(wf.getnframes())
-                dur_ms = (wf.getnframes() / max(1.0, float(sr))) * 1000.0
 
+            envelope, mouth_shape, dur_ms = _build_wav_lip_sync(frames, sr, frame_ms=25)
             print(
-                f"[Eris][TTS] Synth OK ({len(wav_bytes)}B, {dur_ms:.0f}ms audio, took {time.monotonic() - t0:.2f}s)",
+                f"[Eris][TTS] Synth OK ({language}, {len(wav_bytes)}B, {dur_ms}ms, {len(envelope)} lip frames, took {time.monotonic() - t0:.2f}s)",
                 flush=True,
             )
+
+            # Release Godot text bubble + speaking presence AT THE EXACT MOMENT audio starts!
+            if callable(on_audio_ready):
+                try:
+                    on_audio_ready(float(dur_ms))
+                except Exception:
+                    pass
 
             self._seq += 1
             self._send_udp(
@@ -218,7 +284,7 @@ class VoicePlayer:
                     "turn_id": turn_id,
                     "segment_id": 0,
                     "segment_count": 1,
-                    "audio_duration_ms": round(dur_ms, 1),
+                    "audio_duration_ms": float(dur_ms),
                 },
             )
             self._send_udp(
@@ -229,7 +295,13 @@ class VoicePlayer:
                     "turn_id": turn_id,
                     "seq": self._seq,
                     "emotion": emotion,
-                    "speech_text": text[:240],
+                    "tts_text": text[:240],
+                    "data": {
+                        "audio_envelope": envelope,
+                        "audio_mouth_shape": mouth_shape,
+                        "audio_frame_ms": 25,
+                        "audio_duration_ms": dur_ms,
+                    },
                 },
             )
             try:

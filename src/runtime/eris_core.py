@@ -321,23 +321,38 @@ class ErisCleanRuntime:
                 self._history = self._history[-24:]
 
             final_expr = delivery or self._current_expression()
-            self.emit_live2d("speaking", emotion=final_expr, turn_id=turn_id, status_label="Eris đang phát ngôn…")
-            self.send_udp(
-                self.godot_addr,
-                {
-                    "text": say_text,
-                    "should_speak": True,
-                    "preset_emotion": final_expr,
-                    "utterance_turn_id": turn_id,
-                    "delivery_hint": final_expr,
-                },
-            )
+
+            def _emit_speech_bubble(dur_ms: float = 0.0) -> None:
+                self.emit_live2d("speaking", emotion=final_expr, turn_id=turn_id, status_label="Eris đang phát ngôn…")
+                self.send_udp(
+                    self.godot_addr,
+                    {
+                        "text": say_text,
+                        "should_speak": True,
+                        "preset_emotion": final_expr,
+                        "utterance_turn_id": turn_id,
+                        "delivery_hint": final_expr,
+                        "audio_duration_ms": dur_ms,
+                    },
+                )
 
             if self.enable_tts:
-                tts_text = speech_ja if (speech_ja and os.getenv("ERIS_TTS_LANG", "vi") == "ja") else say_text
-                tts_lang = "ja" if (tts_text == speech_ja and speech_ja) else "vi"
-                self.voice.speak_async(tts_text, turn_id=turn_id, emotion=final_expr, language=tts_lang)
+                # Default to Japanese voice (speech_ja); show audio_buffering until WAV is ready so text & voice sync!
+                self.emit_live2d("audio_buffering", emotion=final_expr, turn_id=turn_id, status_label="Eris đang chuẩn bị giọng…")
+                prefer_lang = (os.getenv("ERIS_TTS_LANG", "ja") or "ja").strip().lower()
+                if prefer_lang == "ja" and speech_ja:
+                    tts_text, tts_lang = speech_ja, "ja"
+                else:
+                    tts_text, tts_lang = say_text, ("ja" if prefer_lang == "ja" and speech_ja else "vi")
+                self.voice.speak_async(
+                    tts_text,
+                    turn_id=turn_id,
+                    emotion=final_expr,
+                    language=tts_lang,
+                    on_audio_ready=_emit_speech_bubble,
+                )
             else:
+                _emit_speech_bubble(0.0)
                 self.emit_live2d("audio_playback_done", emotion=final_expr, turn_id=turn_id)
 
             return {
