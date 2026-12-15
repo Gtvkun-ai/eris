@@ -192,6 +192,7 @@ class VoicePlayer:
 
     def _speak_worker(self, text: str, turn_id: str, emotion: str, language: str) -> None:
         with self._lock:
+            t0 = time.monotonic()
             try:
                 wav_bytes = synthesize_elevenlabs_wav(text, language_hint=language)
             except Exception as exc:
@@ -199,7 +200,14 @@ class VoicePlayer:
                 return
 
             with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-                dur_ms = (wf.getnframes() / max(1.0, float(wf.getframerate()))) * 1000.0
+                sr = wf.getframerate()
+                frames = wf.readframes(wf.getnframes())
+                dur_ms = (wf.getnframes() / max(1.0, float(sr))) * 1000.0
+
+            print(
+                f"[Eris][TTS] Synth OK ({len(wav_bytes)}B, {dur_ms:.0f}ms audio, took {time.monotonic() - t0:.2f}s)",
+                flush=True,
+            )
 
             self._seq += 1
             self._send_udp(
@@ -225,11 +233,20 @@ class VoicePlayer:
                 },
             )
             try:
-                import winsound
+                import numpy as np
+                import sounddevice as sd
 
-                winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
-            except Exception:
-                time.sleep(max(0.2, dur_ms / 1000.0))
+                pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+                sd.play(pcm, samplerate=sr, blocking=True)
+            except Exception as sd_exc:
+                print(f"[Eris][TTS][WARN] sounddevice failed ({sd_exc}), falling back to winsound", flush=True)
+                try:
+                    import winsound
+
+                    winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+                except Exception as ws_exc:
+                    print(f"[Eris][TTS][ERR] winsound failed: {ws_exc}", flush=True)
+                    time.sleep(max(0.2, dur_ms / 1000.0))
             finally:
                 self._seq += 1
                 self._send_udp(
