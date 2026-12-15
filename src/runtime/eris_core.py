@@ -122,6 +122,7 @@ class ErisCleanRuntime:
         self._history_path = self.home / "recent_history.json"
         self._history: list[dict[str, Any]] = self._load_history()
         self._turn_counter = 0
+        self._continuation_gen = 0
         self._stop = threading.Event()
         self._turn_lock = threading.Lock()
         self._last_llm_at = 0.0
@@ -308,7 +309,9 @@ class ErisCleanRuntime:
             '- Nếu người dùng hỏi về file, code, màn hình, giờ/ứng dụng đang mở, hoặc cần tra cứu trên máy: '
             'CHỦ ĐỘNG gọi {"kind":"delegate_tools","task":"<mô tả ngắn việc cần kiểm tra>"} hoặc '
             '{"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}}.\n'
-            '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>"}.\n'
+            '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>","after":"wait_user|may_continue|continue_self"}.\n'
+            '- NHỊP NÓI ĐA LƯỢT (after): Dùng `after="continue_self"` khi muốn nói tiếp ngay 1 ý phụ/nhấn mạnh sau khi nói xong câu này (như kiểu "À mà khoan…"), '
+            'hoặc `after="may_continue"` nếu muốn đợi vài giây rồi chêm thêm 1 câu ngắn nếu user chưa đáp; bình thường dùng `after="wait_user"`.\n'
             "- ĐA DẠNG BIỂU CẢM: Đừng lặp mãi `teehee`! Chọn đúng cảm xúc thật của câu nói "
             "(calm, warm, curious, smirk_minor, smirk_disdain, lazy_deadpan, blush_affection, angry_pout, sad_empathy, crying_tears, yan_warning)."
         )
@@ -358,16 +361,42 @@ class ErisCleanRuntime:
         except Exception:
             return None
 
+    def _schedule_continuation(self, *, after_mode: str, delay_sec: float, depth: int) -> None:
+        if depth >= 2 or after_mode not in {"continue_self", "may_continue"}:
+            return
+        gen = self._continuation_gen
+
+        def _fire() -> None:
+            if self._stop.is_set() or self._continuation_gen != gen:
+                return
+            cue = (
+                "[CONTINUATION_DUE] Bạn vừa chọn nói nối tiếp (continue_self). "
+                "Hãy thả tiếp 1 câu ngắn gọn tự nhiên nối đúng mạch vừa rồi (dùng after=wait_user)."
+                if after_mode == "continue_self"
+                else "[CONTINUATION_DUE] Người dùng chưa đáp sau vài giây (may_continue). "
+                "Nếu có 1 câu chêm ngắn tự nhiên thì nói (after=wait_user), không thì trả {\"kind\":\"no_reply\"}."
+            )
+            try:
+                self.process_chat_turn(cue, proactive=True, continuation_depth=depth + 1)
+            except Exception as exc:
+                print(f"[Eris][Continue][WARN] {exc}", flush=True)
+
+        t = threading.Timer(max(0.4, float(delay_sec)), _fire)
+        t.daemon = True
+        t.start()
+
     def process_chat_turn(
         self,
         user_text: str,
         *,
         force_expression: str = "",
         proactive: bool = False,
+        continuation_depth: int = 0,
     ) -> dict[str, Any]:
         with self._turn_lock:
             turn_id = f"turn_{uuid.uuid4().hex[:8]}"
             if not proactive:
+                self._continuation_gen += 1
                 self.proactive_watcher.mark_user_activity()
                 self.voice.cancel_current()
                 self.emit_live2d("received", emotion=force_expression or "curious", turn_id=turn_id, status_label="Eris đã nghe…")
@@ -383,6 +412,7 @@ class ErisCleanRuntime:
             say_text = ""
             speech_ja = ""
             delivery = force_expression or ""
+            after_mode = "wait_user"
             tool_events: list[dict[str, Any]] = []
 
             for _step in range(4):
@@ -419,6 +449,7 @@ class ErisCleanRuntime:
                     say_text = str(parsed.get("say") or "").strip()
                     speech_ja = str(parsed.get("speech_ja") or "").strip()
                     delivery = str(parsed.get("delivery") or delivery or "").strip()
+                    after_mode = str(parsed.get("after") or "wait_user").strip().lower()
                 else:
                     say_text = raw.strip()
                 break
@@ -441,7 +472,7 @@ class ErisCleanRuntime:
 
             final_expr = delivery or self._current_expression()
             print(
-                f"[Eris][Chat] expr={final_expr} | tools={len(tool_events)} | say={say_text[:90]}",
+                f"[Eris][Chat] expr={final_expr} | after={after_mode} | tools={len(tool_events)} | say={say_text[:90]}",
                 flush=True,
             )
 
@@ -458,6 +489,13 @@ class ErisCleanRuntime:
                         "audio_duration_ms": dur_ms,
                     },
                 )
+                if after_mode in {"continue_self", "may_continue"} and continuation_depth < 2:
+                    extra_pause = 0.7 if after_mode == "continue_self" else 3.8
+                    self._schedule_continuation(
+                        after_mode=after_mode,
+                        delay_sec=(dur_ms / 1000.0) + extra_pause,
+                        depth=continuation_depth,
+                    )
 
             if self.enable_tts:
                 # Default to Japanese voice (speech_ja); show audio_buffering until WAV is ready so text & voice sync!
