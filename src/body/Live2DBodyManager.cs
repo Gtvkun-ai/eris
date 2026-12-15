@@ -222,9 +222,7 @@ public sealed class Live2DBodyManager
 			Path.Combine(root, "asset", "live2d", "eris_witch", "eris_witch.model3.json"),
 			Path.Combine(root, "assets", "live2d", "eris_witch", "eris_witch.model3.json"),
 			Path.Combine(GetProjectRoot(), value.Replace('/', Path.DirectorySeparatorChar)),
-			Path.Combine(GetProjectRoot(), "src", "assets", "live2d", "eris_witch", "eris_witch.model3.json"),
-			Path.Combine(root, "src", "assets", "live2d", "infj", "infj.model3.json"),
-			Path.Combine(GetProjectRoot(), "src", "assets", "live2d", "infj", "infj.model3.json")
+			Path.Combine(GetProjectRoot(), "src", "assets", "live2d", "eris_witch", "eris_witch.model3.json")
 		};
 		foreach (string candidate in candidates)
 		{

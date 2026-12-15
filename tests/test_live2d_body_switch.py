@@ -22,10 +22,10 @@ def _get_body_dir() -> Path:
 
 def _get_model_path() -> Path:
     root = _get_project_root()
-    p = root / "src" / "assets" / "live2d" / "infj" / "infj.model3.json"
+    p = root / "src" / "assets" / "live2d" / "eris_witch" / "eris_witch.model3.json"
     if p.exists():
         return p
-    return root / "assets" / "live2d" / "infj" / "infj.model3.json"
+    return root / "assets" / "live2d" / "eris_witch" / "eris_witch.model3.json"
 
 
 def test_model_bundle_has_runtime_references() -> None:
