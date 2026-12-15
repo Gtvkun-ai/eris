@@ -36,6 +36,7 @@ from runtime.conversation.root_prompt_contract import (
 )
 from runtime.eris_memory import ErisMemory
 from runtime.gemini_tool_worker import GeminiToolWorker
+from runtime.proactive_watcher import ProactiveWatcher
 from runtime.voice_player import VoicePlayer
 
 
@@ -114,6 +115,7 @@ class ErisCleanRuntime:
             live2d_host=live2d_host,
             live2d_port=live2d_port,
         )
+        self.proactive_watcher = ProactiveWatcher(self)
 
         self.llm_base_url, self.llm_api_key, self.llm_model = _resolve_llm_endpoint()
         self._history: list[dict[str, str]] = []
@@ -254,11 +256,20 @@ class ErisCleanRuntime:
         except Exception:
             return None
 
-    def process_chat_turn(self, user_text: str, *, force_expression: str = "") -> dict[str, Any]:
+    def process_chat_turn(
+        self,
+        user_text: str,
+        *,
+        force_expression: str = "",
+        proactive: bool = False,
+    ) -> dict[str, Any]:
         with self._turn_lock:
             turn_id = f"turn_{uuid.uuid4().hex[:8]}"
-            self.emit_live2d("received", emotion=force_expression or "curious", turn_id=turn_id, status_label="Eris đã nghe…")
-            self.emit_live2d("thinking_started", emotion=force_expression or "curious", turn_id=turn_id, status_label="Eris đang suy nghĩ…")
+            if not proactive:
+                self.proactive_watcher.mark_user_activity()
+                self.voice.cancel_current()
+                self.emit_live2d("received", emotion=force_expression or "curious", turn_id=turn_id, status_label="Eris đã nghe…")
+                self.emit_live2d("thinking_started", emotion=force_expression or "curious", turn_id=turn_id, status_label="Eris đang suy nghĩ…")
 
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": self._build_system_prompt(user_text)},
@@ -274,6 +285,8 @@ class ErisCleanRuntime:
             for _step in range(4):
                 raw = self._call_llm(messages)
                 parsed = self._extract_json(raw)
+                if parsed and parsed.get("kind") == "no_reply":
+                    return {"turn_id": turn_id, "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": tool_events}
                 if parsed and parsed.get("kind") == "delegate_tools":
                     task_desc = str(parsed.get("task") or user_text).strip()
                     w_res = self.gemini_worker.run_task(task_desc)
@@ -408,6 +421,7 @@ class ErisCleanRuntime:
             flush=True,
         )
         self.emit_live2d("studio_cue", emotion=self._current_expression())
+        self.proactive_watcher.start()
         try:
             while not self._stop.is_set():
                 try:
@@ -423,5 +437,6 @@ class ErisCleanRuntime:
         except KeyboardInterrupt:
             pass
         finally:
+            self.proactive_watcher.stop()
             sock.close()
             self.agent_tools_capability.close()

@@ -98,3 +98,23 @@ def test_dual_brain_deepseek_delegates_tools_to_gemini_docker(tmp_path: Path) ->
     assert len(res["tool_events"]) == 1
     assert ds_calls["n"] == 2 and gm_calls["n"] == 2
     rt.agent_tools_capability.close()
+
+
+def test_sentence_streaming_split_and_proactive_no_reply(tmp_path: Path) -> None:
+    from runtime.voice_player import _split_tts_sentences
+
+    segs = _split_tts_sentences("おはよう！今日は何をコードしてるの？疲れたら少し休んでね。")
+    assert len(segs) >= 2
+
+    rt = ErisCleanRuntime(
+        workspace_root=tmp_path,
+        enable_tts=False,
+        enable_ui_confirm=False,
+        llm_caller=lambda _m: '{"kind":"no_reply"}',
+    )
+    rt.proactive_watcher.enabled = True
+    rt.proactive_watcher.idle_sec = 10.0
+    rt.proactive_watcher._capture_screen_context = lambda: "Cửa sổ đang mở: VS Code"  # type: ignore[method-assign]
+    res = rt.proactive_watcher.tick_once(now=rt.proactive_watcher.last_user_activity_at + 15.0)
+    assert res is not None and res.get("no_reply") is True and res["say"] == ""
+    rt.agent_tools_capability.close()

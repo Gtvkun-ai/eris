@@ -6,6 +6,7 @@ audio_playback_done events to both Godot (4242) and Live2D (4252).
 """
 from __future__ import annotations
 
+import concurrent.futures
 import io
 import json
 import os
@@ -197,8 +198,27 @@ def _build_wav_lip_sync(pcm_bytes: bytes, sample_rate: int, frame_ms: int = 25) 
     return envelope, shapes, dur_ms
 
 
+def _split_tts_sentences(text: str) -> list[str]:
+    """Split Japanese/Vietnamese text into natural TTS segments for low-latency streaming."""
+    clean = re.sub(r"```.*?```", " ", text or "", flags=re.S)
+    clean = " ".join(clean.split()).strip()
+    if not clean:
+        return []
+    parts = re.split(r"(?<=[。！？])|(?<=[.!?…])\s+", clean)
+    merged: list[str] = []
+    for p in parts:
+        seg = p.strip()
+        if not seg:
+            continue
+        if merged and len(merged[-1]) < 14 and len(merged[-1]) + len(seg) < 65:
+            merged[-1] = f"{merged[-1]} {seg}"
+        else:
+            merged.append(seg)
+    return merged or [clean]
+
+
 class VoicePlayer:
-    """Async TTS playback with Godot + Live2D UDP lip-sync lifecycle events."""
+    """Async multi-segment streaming TTS with prefetch, cancellation, and WAV lip-sync."""
 
     def __init__(
         self,
@@ -211,7 +231,17 @@ class VoicePlayer:
         self.godot_addr = (godot_host, godot_port)
         self.live2d_addr = (live2d_host, live2d_port)
         self._lock = threading.Lock()
+        self._cancel_event = threading.Event()
         self._seq = 0
+
+    def cancel_current(self) -> None:
+        self._cancel_event.set()
+        try:
+            import sounddevice as sd
+
+            sd.stop()
+        except Exception:
+            pass
 
     def _send_udp(self, addr: tuple[str, int], payload: dict[str, Any]) -> None:
         try:
@@ -229,97 +259,125 @@ class VoicePlayer:
         language: str = "ja",
         on_audio_ready: Any = None,
     ) -> None:
-        clean = re.sub(r"```.*?```", " ", text or "", flags=re.S).strip()
-        if not clean:
+        segments = _split_tts_sentences(text)
+        if not segments:
             if callable(on_audio_ready):
                 on_audio_ready(0.0)
             return
+        self.cancel_current()
         threading.Thread(
             target=self._speak_worker,
-            args=(clean, turn_id, emotion, language, on_audio_ready),
+            args=(segments, turn_id, emotion, language, on_audio_ready),
             daemon=True,
         ).start()
 
     def _speak_worker(
         self,
-        text: str,
+        segments: list[str],
         turn_id: str,
         emotion: str,
         language: str,
         on_audio_ready: Any = None,
     ) -> None:
         with self._lock:
-            t0 = time.monotonic()
+            self._cancel_event.clear()
+            total_segs = len(segments)
+            bubble_released = False
+            pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
             try:
-                wav_bytes = synthesize_elevenlabs_wav(text, language_hint=language)
-            except Exception as exc:
-                print(f"[Eris][TTS] Skip playback: {exc}", flush=True)
-                if callable(on_audio_ready):
-                    on_audio_ready(0.0)
-                return
+                # Prefetch segment 0 immediately; prefetch next segment while current plays!
+                next_future = pool.submit(synthesize_elevenlabs_wav, segments[0], language_hint=language)
 
-            with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-                sr = wf.getframerate()
-                frames = wf.readframes(wf.getnframes())
+                for seg_idx, seg_text in enumerate(segments):
+                    if self._cancel_event.is_set():
+                        break
+                    t0 = time.monotonic()
+                    try:
+                        wav_bytes = next_future.result(timeout=35.0)
+                    except Exception as exc:
+                        print(f"[Eris][TTS] Segment {seg_idx + 1}/{total_segs} failed: {exc}", flush=True)
+                        if not bubble_released and callable(on_audio_ready):
+                            bubble_released = True
+                            on_audio_ready(0.0)
+                        break
 
-            envelope, mouth_shape, dur_ms = _build_wav_lip_sync(frames, sr, frame_ms=25)
-            print(
-                f"[Eris][TTS] Synth OK ({language}, {len(wav_bytes)}B, {dur_ms}ms, {len(envelope)} lip frames, took {time.monotonic() - t0:.2f}s)",
-                flush=True,
-            )
+                    # Kick off prefetch of segment (seg_idx + 1) BEFORE playing current segment!
+                    if seg_idx + 1 < total_segs and not self._cancel_event.is_set():
+                        next_future = pool.submit(
+                            synthesize_elevenlabs_wav,
+                            segments[seg_idx + 1],
+                            language_hint=language,
+                        )
 
-            # Release Godot text bubble + speaking presence AT THE EXACT MOMENT audio starts!
-            if callable(on_audio_ready):
-                try:
-                    on_audio_ready(float(dur_ms))
-                except Exception:
-                    pass
+                    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                        sr = wf.getframerate()
+                        frames = wf.readframes(wf.getnframes())
 
-            self._seq += 1
-            self._send_udp(
-                self.godot_addr,
-                {
-                    "type": "tts_event",
-                    "event_type": "audio_start",
-                    "turn_id": turn_id,
-                    "segment_id": 0,
-                    "segment_count": 1,
-                    "audio_duration_ms": float(dur_ms),
-                },
-            )
-            self._send_udp(
-                self.live2d_addr,
-                {
-                    "protocol": "eris.stage",
-                    "type": "audio_playback_started",
-                    "turn_id": turn_id,
-                    "seq": self._seq,
-                    "emotion": emotion,
-                    "tts_text": text[:240],
-                    "data": {
-                        "audio_envelope": envelope,
-                        "audio_mouth_shape": mouth_shape,
-                        "audio_frame_ms": 25,
-                        "audio_duration_ms": dur_ms,
-                    },
-                },
-            )
-            try:
-                import numpy as np
-                import sounddevice as sd
+                    envelope, mouth_shape, dur_ms = _build_wav_lip_sync(frames, sr, frame_ms=25)
+                    print(
+                        f"[Eris][TTS] Seg {seg_idx + 1}/{total_segs} OK ({language}, {dur_ms}ms, took {time.monotonic() - t0:.2f}s)",
+                        flush=True,
+                    )
 
-                pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-                sd.play(pcm, samplerate=sr, blocking=True)
-            except Exception as sd_exc:
-                print(f"[Eris][TTS][WARN] sounddevice failed ({sd_exc}), falling back to winsound", flush=True)
-                try:
-                    import winsound
+                    if not bubble_released and callable(on_audio_ready):
+                        bubble_released = True
+                        try:
+                            on_audio_ready(float(dur_ms))
+                        except Exception:
+                            pass
 
-                    winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
-                except Exception as ws_exc:
-                    print(f"[Eris][TTS][ERR] winsound failed: {ws_exc}", flush=True)
-                    time.sleep(max(0.2, dur_ms / 1000.0))
+                    self._seq += 1
+                    self._send_udp(
+                        self.godot_addr,
+                        {
+                            "type": "tts_event",
+                            "event_type": "audio_start",
+                            "turn_id": turn_id,
+                            "segment_id": seg_idx,
+                            "segment_count": total_segs,
+                            "audio_duration_ms": float(dur_ms),
+                        },
+                    )
+                    self._send_udp(
+                        self.live2d_addr,
+                        {
+                            "protocol": "eris.stage",
+                            "type": "audio_playback_started",
+                            "turn_id": turn_id,
+                            "seq": self._seq,
+                            "segment_id": seg_idx,
+                            "emotion": emotion,
+                            "tts_text": seg_text[:240],
+                            "data": {
+                                "audio_envelope": envelope,
+                                "audio_mouth_shape": mouth_shape,
+                                "audio_frame_ms": 25,
+                                "audio_duration_ms": dur_ms,
+                            },
+                        },
+                    )
+                    try:
+                        import numpy as np
+                        import sounddevice as sd
+
+                        pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+                        sd.play(pcm, samplerate=sr, blocking=True)
+                    except Exception as sd_exc:
+                        print(f"[Eris][TTS][WARN] sounddevice failed ({sd_exc}), falling back to winsound", flush=True)
+                        try:
+                            import winsound
+
+                            winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+                        except Exception as ws_exc:
+                            print(f"[Eris][TTS][ERR] winsound failed: {ws_exc}", flush=True)
+                            time.sleep(max(0.2, dur_ms / 1000.0))
             finally:
+                pool.shutdown(wait=False)
+                if not bubble_released and callable(on_audio_ready):
+                    try:
+                        on_audio_ready(0.0)
+                    except Exception:
+                        pass
                 self._seq += 1
                 self._send_udp(
                     self.godot_addr,
@@ -327,27 +385,18 @@ class VoicePlayer:
                         "type": "tts_event",
                         "event_type": "audio_playback_done",
                         "turn_id": turn_id,
-                        "segment_id": 0,
-                        "segment_count": 1,
+                        "segment_id": max(0, total_segs - 1),
+                        "segment_count": total_segs,
                     },
                 )
-                self._send_udp(
-                    self.live2d_addr,
-                    {
-                        "protocol": "eris.stage",
-                        "type": "audio_playback_done",
-                        "turn_id": turn_id,
-                        "seq": self._seq,
-                        "emotion": emotion,
-                    },
-                )
-                self._send_udp(
-                    self.godot_addr,
-                    {
-                        "protocol": "eris.stage",
-                        "type": "audio_playback_done",
-                        "turn_id": turn_id,
-                        "seq": self._seq,
-                        "emotion": emotion,
-                    },
-                )
+                for addr in (self.live2d_addr, self.godot_addr):
+                    self._send_udp(
+                        addr,
+                        {
+                            "protocol": "eris.stage",
+                            "type": "audio_playback_done",
+                            "turn_id": turn_id,
+                            "seq": self._seq,
+                            "emotion": emotion,
+                        },
+                    )
