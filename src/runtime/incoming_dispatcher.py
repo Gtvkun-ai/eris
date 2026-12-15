@@ -120,6 +120,7 @@ class IncomingMessageDispatcher:
             "chat_start": lambda _msg: owner._enter_chat_cycle(),
             "chat": self._handle_chat,
             "body_interaction": self._handle_body_interaction,
+            "agent_tool_confirm_response": self._handle_agent_tool_confirm_response,
             "force_speak": self._handle_force_speak,
             "anchor_control": owner._handle_anchor_control,
             "identity_control": getattr(owner, "_handle_identity_control", lambda _msg: None),
@@ -151,6 +152,15 @@ class IncomingMessageDispatcher:
             "message": outcome.prompt_cue,
             "timestamp": msg.get("timestamp") or self.clock(),
         })
+
+    def _handle_agent_tool_confirm_response(self, msg: dict[str, Any]) -> None:
+        cap = getattr(self.owner, "agent_tools_capability", None)
+        resolve = getattr(cap, "resolve_approval", None)
+        if callable(resolve):
+            resolve(
+                str(msg.get("request_id", "") or ""),
+                bool(msg.get("approved", False)),
+            )
 
     def _handle_chat(self, msg: dict[str, Any]) -> None:
         owner = self.owner

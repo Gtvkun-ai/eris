@@ -635,7 +635,11 @@ def _ensure_root_capability_registry(host: Any) -> RootCapabilityRegistry:
 
     agent_tools_capability = getattr(host, "agent_tools_capability", None)
     if not isinstance(agent_tools_capability, AgentToolsCapability):
-        agent_tools_capability = AgentToolsCapability(logger=getattr(host, "logger", None))
+        has_live_ui = getattr(host, "udp_socket", None) is not None or getattr(host, "send_udp", None) is not None
+        agent_tools_capability = AgentToolsCapability(
+            logger=getattr(host, "logger", None),
+            enable_ui_confirm=has_live_ui,
+        )
         host.agent_tools_capability = agent_tools_capability
 
     return RootCapabilityRegistry({

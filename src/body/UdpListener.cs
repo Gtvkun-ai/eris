@@ -2358,6 +2358,121 @@ public partial class UdpListener : Node2D
 		_chatSend.PutPacket(Encoding.UTF8.GetBytes(payload));
 	}
 
+	private Panel _toolConfirmPanel;
+	private Label _toolConfirmBodyLabel;
+	private string _pendingToolConfirmId = "";
+
+	private void EnsureToolConfirmPanel()
+	{
+		if (_toolConfirmPanel != null)
+			return;
+		var parent = GetNode<Control>("CanvasLayer/Control");
+		_toolConfirmPanel = new Panel
+		{
+			Name = "AgentToolConfirmPanel",
+			Visible = false,
+			Size = new Vector2(420f, 188f),
+			CustomMinimumSize = new Vector2(420f, 188f),
+			ZIndex = 120,
+			MouseFilter = Control.MouseFilterEnum.Stop,
+		};
+		_toolConfirmPanel.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+		{
+			BgColor = new Color(0.08f, 0.07f, 0.13f, 0.96f),
+			BorderColor = new Color(0.92f, 0.72f, 0.36f, 0.95f),
+			BorderWidthLeft = 2, BorderWidthTop = 2, BorderWidthRight = 2, BorderWidthBottom = 2,
+			CornerRadiusTopLeft = 14, CornerRadiusTopRight = 14,
+			CornerRadiusBottomLeft = 14, CornerRadiusBottomRight = 14,
+			ShadowColor = new Color(0f, 0f, 0f, 0.45f),
+			ShadowSize = 12,
+		});
+		var vbox = new VBoxContainer();
+		vbox.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+		vbox.OffsetLeft = 16f; vbox.OffsetTop = 14f; vbox.OffsetRight = -16f; vbox.OffsetBottom = -14f;
+		vbox.AddThemeConstantOverride("separation", 10);
+		_toolConfirmPanel.AddChild(vbox);
+
+		var title = new Label
+		{
+			Text = "Eris xin phép chạy công cụ",
+			Modulate = new Color(0.96f, 0.78f, 0.40f),
+		};
+		title.AddThemeFontSizeOverride("font_size", 16);
+		vbox.AddChild(title);
+
+		_toolConfirmBodyLabel = new Label
+		{
+			AutowrapMode = TextServer.AutowrapMode.WordSmart,
+			SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+			Modulate = new Color(0.94f, 0.92f, 0.96f),
+		};
+		_toolConfirmBodyLabel.AddThemeFontSizeOverride("font_size", 13);
+		vbox.AddChild(_toolConfirmBodyLabel);
+
+		var row = new HBoxContainer();
+		row.AddThemeConstantOverride("separation", 10);
+		row.Alignment = BoxContainer.AlignmentMode.End;
+		vbox.AddChild(row);
+
+		var denyBtn = new Button { Text = "Từ chối", CustomMinimumSize = new Vector2(105f, 34f) };
+		denyBtn.Pressed += () => SendAgentToolConfirmResponse(false);
+		row.AddChild(denyBtn);
+
+		var allowBtn = new Button { Text = "Cho phép", CustomMinimumSize = new Vector2(115f, 34f) };
+		allowBtn.Pressed += () => SendAgentToolConfirmResponse(true);
+		row.AddChild(allowBtn);
+
+		parent.AddChild(_toolConfirmPanel);
+	}
+
+	private void SendAgentToolConfirmResponse(bool approved)
+	{
+		if (_toolConfirmPanel != null)
+			_toolConfirmPanel.Visible = false;
+		if (string.IsNullOrWhiteSpace(_pendingToolConfirmId))
+			return;
+		string rid = _pendingToolConfirmId;
+		_pendingToolConfirmId = "";
+		string payload = $"{{\"type\":\"agent_tool_confirm_response\",\"request_id\":{JsonSerializer.Serialize(rid)},\"approved\":{(approved ? "true" : "false")}}}";
+		_chatSend.PutPacket(Encoding.UTF8.GetBytes(payload));
+	}
+
+	private bool TryHandleAgentToolConfirm(string raw)
+	{
+		if (string.IsNullOrWhiteSpace(raw) || !raw.Contains("agent_tool_confirm_request", StringComparison.Ordinal))
+			return false;
+		try
+		{
+			using JsonDocument doc = JsonDocument.Parse(raw);
+			JsonElement root = doc.RootElement;
+			if (root.ValueKind != JsonValueKind.Object
+				|| !root.TryGetProperty("type", out JsonElement typeNode)
+				|| !string.Equals(typeNode.GetString(), "agent_tool_confirm_request", StringComparison.Ordinal))
+				return false;
+
+			string rid = root.TryGetProperty("request_id", out JsonElement rNode) ? (rNode.GetString() ?? "") : "";
+			string tool = root.TryGetProperty("tool", out JsonElement tNode) ? (tNode.GetString() ?? "") : "";
+			string preview = root.TryGetProperty("preview", out JsonElement pNode) ? (pNode.GetString() ?? "") : "";
+			if (string.IsNullOrWhiteSpace(rid))
+				return true;
+
+			EnsureToolConfirmPanel();
+			_pendingToolConfirmId = rid;
+			_toolConfirmBodyLabel.Text = $"Công cụ: {tool}\nTham số: {preview}";
+			Vector2 vp = GetViewportRect().Size;
+			_toolConfirmPanel.Position = new Vector2(
+				Mathf.Max(20f, (vp.X - _toolConfirmPanel.Size.X) * 0.5f),
+				Mathf.Max(20f, (vp.Y - _toolConfirmPanel.Size.Y) * 0.42f)
+			);
+			_toolConfirmPanel.Visible = true;
+			return true;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
 	private void ApplyTypewriterEffect(string text){
 		text ??= "";
 
@@ -3044,6 +3159,8 @@ public partial class UdpListener : Node2D
 	private void ParseAndApply(string raw)
 	{
 		TryCaptureRuntimePresence(raw);
+		if (TryHandleAgentToolConfirm(raw))
+			return;
 		if (TryHandleTtsEvent(raw))
 			return;
 		if (TryHandleWorkspaceLivePacket(raw))

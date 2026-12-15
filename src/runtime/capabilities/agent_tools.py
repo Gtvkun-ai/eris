@@ -2,6 +2,10 @@
 """AgentToolsCapability — wires modern Machine Tools, Markdown SKILL.md, and MCP directly into real Eris."""
 from __future__ import annotations
 
+import json
+import socket
+import threading
+import uuid
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -38,6 +42,10 @@ class AgentToolsCapability:
         workspace_root: Path | None = None,
         logger: Any = None,
         enable_mcp: bool = True,
+        enable_ui_confirm: bool = False,
+        godot_host: str = "127.0.0.1",
+        godot_port: int = 4242,
+        confirm_timeout_sec: float = 45.0,
     ) -> None:
         from runtime.agent_tools import (
             SkillManager,
@@ -47,6 +55,13 @@ class AgentToolsCapability:
         )
 
         self.logger = logger
+        self.enable_ui_confirm = bool(enable_ui_confirm)
+        self.godot_host = godot_host
+        self.godot_port = int(godot_port)
+        self.confirm_timeout_sec = max(1.0, float(confirm_timeout_sec))
+        self._confirm_lock = threading.Lock()
+        self._pending_confirms: dict[str, tuple[threading.Event, list[bool]]] = {}
+
         self.workspace_root = (workspace_root or Path(__file__).resolve().parents[3]).resolve()
         self.skills = SkillManager(Path(__file__).resolve().parents[1] / "agent_tools" / "skills")
         self.registry = ToolRegistry(workspace_root=self.workspace_root)
@@ -63,6 +78,51 @@ class AgentToolsCapability:
             if enable_mcp
             else []
         )
+
+    def _emit_confirm_request(self, request_id: str, tool_name: str, tool_args: Mapping[str, Any]) -> None:
+        preview = json.dumps(dict(tool_args), ensure_ascii=False)
+        if len(preview) > 260:
+            preview = preview[:260] + "..."
+        payload = json.dumps(
+            {
+                "type": "agent_tool_confirm_request",
+                "request_id": request_id,
+                "tool": tool_name,
+                "preview": preview,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.sendto(payload, (self.godot_host, self.godot_port))
+        except OSError:
+            pass
+
+    def resolve_approval(self, request_id: str, approved: bool) -> bool:
+        rid = str(request_id or "").strip()
+        with self._confirm_lock:
+            entry = self._pending_confirms.get(rid)
+        if entry is None:
+            return False
+        ev, result_box = entry
+        result_box.append(bool(approved))
+        ev.set()
+        return True
+
+    def _request_ui_confirm(self, tool_name: str, tool_args: dict[str, Any]) -> bool:
+        rid = f"tool_{uuid.uuid4().hex[:10]}"
+        ev = threading.Event()
+        result_box: list[bool] = []
+        with self._confirm_lock:
+            self._pending_confirms[rid] = (ev, result_box)
+        try:
+            self._emit_confirm_request(rid, tool_name, tool_args)
+            if not ev.wait(timeout=self.confirm_timeout_sec):
+                return False
+            return bool(result_box and result_box[0])
+        finally:
+            with self._confirm_lock:
+                self._pending_confirms.pop(rid, None)
 
     def invoke_for_root(self, *, arguments: Mapping[str, Any], event: Any, recent_history: Any) -> Mapping[str, Any]:
         del event, recent_history
@@ -88,9 +148,16 @@ class AgentToolsCapability:
                 if k not in {"operation", "tool", "args", "arguments"}
             }
 
-        # Safe by default: write_file / run_shell / MCP mutating tools stay blocked without explicit confirmation
-        output = self.registry.execute(op, tool_args, confirm_cb=None)
-        status = "blocked" if output.startswith("Blocked:") else ("failed" if output.startswith(("Error:", "Tool '")) else "ok")
+        confirm_cb = self._request_ui_confirm if self.enable_ui_confirm else None
+        output = self.registry.execute(op, tool_args, confirm_cb=confirm_cb)
+        if output.startswith("Blocked:"):
+            status = "blocked"
+        elif output.startswith("Cancelled by user:"):
+            status = "cancelled"
+        elif output.startswith(("Error:", "Tool '")):
+            status = "failed"
+        else:
+            status = "ok"
         return {
             "status": status,
             "tool": op,

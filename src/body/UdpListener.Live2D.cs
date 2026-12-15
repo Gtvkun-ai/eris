@@ -26,7 +26,7 @@ public partial class UdpListener
 		_nextLive2DInputRectsAt = now + 50;
 		var rects = new System.Collections.Generic.List<object>();
 		foreach (Control control in new Control[] {
-			_characterContextMenu, _interactPanel, _chatPanel,
+			_characterContextMenu, _interactPanel, _toolConfirmPanel, _chatPanel,
 			_settingsPanel, _memoryPanel, _conversationHistoryPanel,
 			_autonomyGoalsPanel, _artifactWorkspacePanel, _plannerReminderToast,
 			ActiveSpeechBubble() })

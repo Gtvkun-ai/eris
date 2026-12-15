@@ -61,4 +61,27 @@ def test_real_orchestrator_registers_agent_tools_capability(tmp_path: Path) -> N
     )
     assert blocked["status"] == "blocked"
     assert not (tmp_path / "x.txt").exists()
+
+    # Interactive UI confirmation flow: approve in background thread -> file gets written
+    import threading
+    from runtime.capabilities.agent_tools import AgentToolsCapability
+
+    ui_cap = AgentToolsCapability(workspace_root=tmp_path, enable_mcp=False, enable_ui_confirm=True, confirm_timeout_sec=5.0)
+    captured_ids: list[str] = []
+
+    def fake_emit(rid: str, _tool: str, _args):
+        captured_ids.append(rid)
+        threading.Timer(0.05, lambda: ui_cap.resolve_approval(rid, True)).start()
+
+    ui_cap._emit_confirm_request = fake_emit  # type: ignore[method-assign]
+    approved = ui_cap.invoke_for_root(
+        arguments={"tool": "write_file", "args": {"path": "approved.txt", "content": "hello_v1"}},
+        event=None,
+        recent_history=(),
+    )
+    assert approved["status"] == "ok"
+    assert len(captured_ids) == 1
+    assert (tmp_path / "approved.txt").read_text(encoding="utf-8") == "hello_v1"
+
     cap.close()
+    ui_cap.close()
