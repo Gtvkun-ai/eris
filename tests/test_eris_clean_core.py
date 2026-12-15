@@ -64,3 +64,37 @@ def test_clean_core_body_interaction_preserves_infj_tiers(tmp_path: Path) -> Non
     assert outcome.action == "pat_head"
     assert outcome.immediate_expression
     rt.agent_tools_capability.close()
+
+
+def test_dual_brain_deepseek_delegates_tools_to_gemini_docker(tmp_path: Path) -> None:
+    (tmp_path / "secret_note.txt").write_text("GEMINI_WORKER_VERIFIED_99\n", encoding="utf-8")
+    ds_calls = {"n": 0}
+    gm_calls = {"n": 0}
+
+    def fake_deepseek(messages):
+        ds_calls["n"] += 1
+        if ds_calls["n"] == 1:
+            return json.dumps({"kind": "delegate_tools", "task": "Đọc file secret_note.txt"})
+        assert any("GEMINI_WORKER_VERIFIED_99" in str(m.get("content", "")) for m in messages)
+        return json.dumps({"kind": "move", "say": "Gemini soi xong rồi, ghi là GEMINI_WORKER_VERIFIED_99 đó.", "delivery": "curious"})
+
+    def fake_gemini(messages):
+        gm_calls["n"] += 1
+        if gm_calls["n"] == 1:
+            return json.dumps({"tool": "read_file", "args": {"path": "secret_note.txt"}})
+        assert any("GEMINI_WORKER_VERIFIED_99" in str(m.get("content", "")) for m in messages)
+        return json.dumps({"done": True, "facts": "File secret_note.txt chứa GEMINI_WORKER_VERIFIED_99."})
+
+    rt = ErisCleanRuntime(
+        workspace_root=tmp_path,
+        enable_tts=False,
+        enable_ui_confirm=False,
+        llm_caller=fake_deepseek,
+    )
+    rt.gemini_worker._caller = fake_gemini
+    res = rt.process_chat_turn("Kiểm tra secret_note.txt giúp tôi")
+    assert "GEMINI_WORKER_VERIFIED_99" in res["say"]
+    assert res["expression"] == "curious"
+    assert len(res["tool_events"]) == 1
+    assert ds_calls["n"] == 2 and gm_calls["n"] == 2
+    rt.agent_tools_capability.close()

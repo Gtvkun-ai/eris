@@ -35,6 +35,7 @@ from runtime.conversation.root_prompt_contract import (
     SOCIAL_JUDGMENT_PROMPT,
 )
 from runtime.eris_memory import ErisMemory
+from runtime.gemini_tool_worker import GeminiToolWorker
 from runtime.voice_player import VoicePlayer
 
 
@@ -106,6 +107,7 @@ class ErisCleanRuntime:
             godot_host=godot_host,
             godot_port=godot_port,
         )
+        self.gemini_worker = GeminiToolWorker(capability=self.agent_tools_capability)
         self.voice = VoicePlayer(
             godot_host=godot_host,
             godot_port=godot_port,
@@ -185,11 +187,12 @@ class ErisCleanRuntime:
 
         tools = [t.name for t in self.agent_tools_capability.registry.list_tools()]
         parts.append(
-            "[CÔNG CỤ AGENT HIỆN ĐẠI (agent_tools)]\n"
+            "[CÔNG CỤ AGENT HIỆN ĐẠI (Gemini Tool Worker & agent_tools)]\n"
             f"Danh sách tool thật: {', '.join(tools)}\n"
-            'Khi cần đọc file/code/màn hình/URL/SKILL.md hoặc lưu ký ức, trả về JSON: '
-            '{"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}}.\n'
-            'Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"calm|warm|smirk_minor|smirk_disdain|teehee|sad_empathy|crying_tears|yan_warning|blush_affection|angry_pout|curious"}.'
+            '- Nếu cần nhiều bước đọc máy/soi code/nhìn ảnh màn hình thật (qua Gemini Docker): trả về JSON '
+            '{"kind":"delegate_tools","task":"<mô tả ngắn việc cần kiểm tra>"}.\n'
+            '- Hoặc gọi trực tiếp 1 tool đơn: {"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}}.\n'
+            '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"calm|warm|smirk_minor|smirk_disdain|teehee|sad_empathy|crying_tears|yan_warning|blush_affection|angry_pout|curious"}.'
         )
         return "\n\n".join(parts)
 
@@ -256,6 +259,19 @@ class ErisCleanRuntime:
             for _step in range(4):
                 raw = self._call_llm(messages)
                 parsed = self._extract_json(raw)
+                if parsed and parsed.get("kind") == "delegate_tools":
+                    task_desc = str(parsed.get("task") or user_text).strip()
+                    w_res = self.gemini_worker.run_task(task_desc)
+                    tool_events.extend(w_res.get("tool_events") or [])
+                    messages.append({"role": "assistant", "content": raw})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": f"[GEMINI WORKER FACTS ({w_res.get('status')})]\n{w_res.get('facts', '')[:3000]}",
+                        }
+                    )
+                    continue
+
                 if parsed and parsed.get("kind") == "use_capability":
                     args = parsed.get("arguments") or {}
                     res = self.agent_tools_capability.invoke_for_root(
