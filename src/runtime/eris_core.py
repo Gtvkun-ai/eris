@@ -11,6 +11,7 @@ of Eris's gems:
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -118,11 +119,106 @@ class ErisCleanRuntime:
         self.proactive_watcher = ProactiveWatcher(self)
 
         self.llm_base_url, self.llm_api_key, self.llm_model = _resolve_llm_endpoint()
-        self._history: list[dict[str, str]] = []
+        self._history_path = self.home / "recent_history.json"
+        self._history: list[dict[str, Any]] = self._load_history()
+        self._turn_counter = 0
         self._stop = threading.Event()
         self._turn_lock = threading.Lock()
         self._last_llm_at = 0.0
         self._seq = 0
+
+    def _load_history(self) -> list[dict[str, Any]]:
+        if self._history_path.is_file():
+            try:
+                raw = json.loads(self._history_path.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    return [m for m in raw if isinstance(m, dict) and "role" in m and "content" in m][-24:]
+            except Exception:
+                pass
+        return []
+
+    def _save_history(self) -> None:
+        try:
+            self._history_path.write_text(
+                json.dumps(self._history[-24:], ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    @staticmethod
+    def _time_context_block(last_turn_ts: float | None = None) -> str:
+        now = datetime.datetime.now()
+        weekdays = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
+        wd = weekdays[now.weekday()]
+        h = now.hour
+        if 0 <= h < 5:
+            period = "khuya muộn (late_night_soft — giọng nhẹ, tự nhiên, đừng nói chào buổi sáng)"
+        elif 5 <= h < 11:
+            period = "buổi sáng"
+        elif 11 <= h < 14:
+            period = "buổi trưa"
+        elif 14 <= h < 18:
+            period = "buổi chiều"
+        elif 18 <= h < 22:
+            period = "buổi tối"
+        else:
+            period = "đêm muộn (late_night_soft)"
+        gap_note = ""
+        if last_turn_ts and last_turn_ts > 0:
+            delta_min = max(0.0, (time.time() - last_turn_ts) / 60.0)
+            if delta_min >= 60:
+                gap_note = f" | Lần trò chuyện trước cách đây {delta_min / 60.0:.1f} giờ."
+            elif delta_min >= 5:
+                gap_note = f" | Lần nhắn trước cách đây {int(delta_min)} phút."
+        return f"[THỜI GIAN THẬT HIỆN TẠI]\n{wd}, {now.strftime('%d/%m/%Y %H:%M')} — {period}.{gap_note}"
+
+    def _update_mood_from_turn(self, user_text: str) -> None:
+        low = user_text.lower()
+        mood = getattr(self.personality, "mood", None)
+        if not isinstance(mood, dict):
+            return
+        if any(k in low for k in ("thương", "yêu", "ngoan", "dễ thương", "xin lỗi", "cảm ơn", "giỏi")):
+            mood["warmth"] = min(1.0, float(mood.get("warmth", 0.5)) + 0.08)
+            mood["suppressed_hurt"] = max(0.0, float(mood.get("suppressed_hurt", 0.0)) - 0.10)
+            mood["irritation"] = max(0.0, float(mood.get("irritation", 0.0)) - 0.08)
+        elif any(k in low for k in ("ai khác", "em khác", "bỏ", "chán", "phiền", "cút", "im đi", "si đa")):
+            mood["irritation"] = min(1.0, float(mood.get("irritation", 0.0)) + 0.14)
+            mood["suppressed_hurt"] = min(1.0, float(mood.get("suppressed_hurt", 0.0)) + 0.12)
+            if any(k in low for k in ("ai khác", "em khác", "gái", "người khác")):
+                mood["jealous_activation"] = min(1.0, float(mood.get("jealous_activation", 0.0)) + 0.22)
+
+    def _consolidate_memory_async(self, recent_msgs: list[dict[str, Any]]) -> None:
+        def _worker() -> None:
+            try:
+                transcript = "\n".join(f"{m['role']}: {m['content']}" for m in recent_msgs[-10:])
+                raw = self.gemini_worker._call_gemini(
+                    [
+                        {
+                            "role": "user",
+                            "content": (
+                                "Đọc đoạn hội thoại sau và rút ra tối đa 2 sự thật bền vững về người dùng "
+                                "(sở thích, dự án, thói quen, sự kiện quan trọng; BỎ QUA câu đùa hoặc xã giao). "
+                                'Trả về JSON: {"facts": ["..."], "profile_note": ""}. Nếu không có gì mới trả {"facts": []}.\n\n'
+                                + transcript[:2500]
+                            ),
+                        }
+                    ]
+                )
+                parsed = self._extract_json(raw)
+                if not parsed:
+                    return
+                for fact in (parsed.get("facts") or [])[:2]:
+                    text = str(fact or "").strip()
+                    if len(text) >= 8:
+                        self.memory.save(text, kind="auto_fact", tags="auto")
+                note = str(parsed.get("profile_note") or "").strip()
+                if len(note) >= 8:
+                    self.memory.update_profile(note)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, name="eris-mem-consolidate", daemon=True).start()
 
     def send_udp(self, addr: tuple[str, int], payload: dict[str, Any]) -> None:
         try:
@@ -180,7 +276,11 @@ class ErisCleanRuntime:
             return "calm"
 
     def _build_system_prompt(self, user_text: str) -> str:
+        last_ts = None
+        if self._history:
+            last_ts = self._history[-1].get("ts")
         parts = [
+            self._time_context_block(last_ts),
             ROOT_SYSTEM_CORE,
             SOCIAL_JUDGMENT_PROMPT,
             ELEGANT_SOCIAL_PROMPT,
@@ -205,10 +305,12 @@ class ErisCleanRuntime:
         parts.append(
             "[CÔNG CỤ AGENT HIỆN ĐẠI (Gemini Tool Worker & agent_tools)]\n"
             f"Danh sách tool thật: {', '.join(tools)}\n"
-            '- Nếu cần nhiều bước đọc máy/soi code/nhìn ảnh màn hình thật (qua Gemini Docker): trả về JSON '
-            '{"kind":"delegate_tools","task":"<mô tả ngắn việc cần kiểm tra>"}.\n'
-            '- Hoặc gọi trực tiếp 1 tool đơn: {"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}}.\n'
-            '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"calm|warm|smirk_minor|smirk_disdain|teehee|sad_empathy|crying_tears|yan_warning|blush_affection|angry_pout|curious"}.'
+            '- Nếu người dùng hỏi về file, code, màn hình, giờ/ứng dụng đang mở, hoặc cần tra cứu trên máy: '
+            'CHỦ ĐỘNG gọi {"kind":"delegate_tools","task":"<mô tả ngắn việc cần kiểm tra>"} hoặc '
+            '{"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}}.\n'
+            '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>"}.\n'
+            "- ĐA DẠNG BIỂU CẢM: Đừng lặp mãi `teehee`! Chọn đúng cảm xúc thật của câu nói "
+            "(calm, warm, curious, smirk_minor, smirk_disdain, lazy_deadpan, blush_affection, angry_pout, sad_empathy, crying_tears, yan_warning)."
         )
         return "\n\n".join(parts)
 
@@ -271,9 +373,10 @@ class ErisCleanRuntime:
                 self.emit_live2d("received", emotion=force_expression or "curious", turn_id=turn_id, status_label="Eris đã nghe…")
                 self.emit_live2d("thinking_started", emotion=force_expression or "curious", turn_id=turn_id, status_label="Eris đang suy nghĩ…")
 
+            history_msgs = [{"role": m["role"], "content": m["content"]} for m in self._history[-14:]]
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": self._build_system_prompt(user_text)},
-                *self._history[-12:],
+                *history_msgs,
                 {"role": "user", "content": user_text},
             ]
 
@@ -323,17 +426,24 @@ class ErisCleanRuntime:
             if not say_text:
                 say_text = "Ừm… tôi nghe đây."
 
-            # Update INFJ state reducer & history
-            try:
-                self.ai_state_reducer.observe_user_turn(user_text)
-            except Exception:
-                pass
-            self._history.append({"role": "user", "content": user_text})
-            self._history.append({"role": "assistant", "content": say_text})
+            # Update INFJ mood + persist history + periodic Gemini auto-memory consolidation
+            self._update_mood_from_turn(user_text)
+            now_ts = time.time()
+            self._history.append({"role": "user", "content": user_text, "ts": now_ts})
+            self._history.append({"role": "assistant", "content": say_text, "ts": now_ts})
             if len(self._history) > 24:
                 self._history = self._history[-24:]
+            self._save_history()
+
+            self._turn_counter += 1
+            if not proactive and self._turn_counter % 6 == 0:
+                self._consolidate_memory_async(list(self._history))
 
             final_expr = delivery or self._current_expression()
+            print(
+                f"[Eris][Chat] expr={final_expr} | tools={len(tool_events)} | say={say_text[:90]}",
+                flush=True,
+            )
 
             def _emit_speech_bubble(dur_ms: float = 0.0) -> None:
                 self.emit_live2d("speaking", emotion=final_expr, turn_id=turn_id, status_label="Eris đang phát ngôn…")
