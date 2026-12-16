@@ -26,6 +26,7 @@ from typing import Any
 import requests
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 SRC_DIR = Path(__file__).resolve().parents[1]
@@ -89,11 +90,16 @@ class VisitorSession:
 
 _SESSIONS: dict[str, VisitorSession] = {}
 _RATE_BUCKETS: dict[str, collections.deque[float]] = collections.defaultdict(collections.deque)
+_TTS_RATE_BUCKETS: dict[str, collections.deque[float]] = collections.defaultdict(collections.deque)
+_TTS_CACHE: collections.OrderedDict[str, bytes] = collections.OrderedDict()
 _EXPRESSION_BRIDGE = IdentityExpressionBridge()
 _REDACTOR = SecureRedactor(redact_pii=False, redact_internal_paths=True)
 _MAX_SESSIONS = 180
 _SESSION_TTL_SEC = 1800.0
 _RATE_LIMIT_PER_MIN = int(os.getenv("ERIS_WEB_RATE_LIMIT", "14") or 14)
+_TTS_LIMIT_PER_MIN = int(os.getenv("ERIS_WEB_TTS_LIMIT", "10") or 10)
+_ELEVEN_VOICE_ID = (os.getenv("ERIS_ELEVENLABS_VOICE_ID") or "fUjY9K2nAIwlALOwSiwc").strip()
+_ELEVEN_MODEL_ID = (os.getenv("ERIS_ELEVENLABS_MODEL_ID") or "eleven_v3").strip()
 
 
 class ChatRequest(BaseModel):
@@ -101,11 +107,91 @@ class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=64)
 
 
+class TtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=260)
+
+
 class ChatResponse(BaseModel):
     say: str
     emotion: str
     session_id: str
     affect: dict[str, float]
+
+
+def _check_tts_rate_limit(client_ip: str) -> None:
+    now = time.monotonic()
+    q = _TTS_RATE_BUCKETS[client_ip]
+    while q and (now - q[0]) > 60.0:
+        q.popleft()
+    if len(q) >= _TTS_LIMIT_PER_MIN:
+        raise HTTPException(status_code=429, detail="TTS rate limit exceeded.")
+    q.append(now)
+
+
+def _synthesize_vi_mp3(text: str) -> bytes:
+    from runtime.elevenlabs_pool_db import GLOBAL_ELEVEN_POOL
+
+    clean = _clean_say(text)[:240]
+    if not clean:
+        raise HTTPException(status_code=400, detail="Empty TTS text")
+    cached = _TTS_CACHE.get(clean)
+    if cached is not None:
+        _TTS_CACHE.move_to_end(clean)
+        return cached
+
+    url = f"https://api.us.elevenlabs.io/v1/text-to-speech/{_ELEVEN_VOICE_ID}/stream"
+    params = {"output_format": "mp3_44100_128"}
+    payload = {
+        "text": clean,
+        "model_id": _ELEVEN_MODEL_ID,
+        "language_code": "vi",
+        "voice_settings": {
+            "stability": 0.5,
+            "similarity_boost": 0.78,
+            "style": 0.35,
+            "use_speaker_boost": True,
+        },
+    }
+    excluded: set[int] = set()
+    last_err = "No ElevenLabs account available"
+    for attempt in range(3):
+        acc = GLOBAL_ELEVEN_POOL.get_active_account(
+            required_characters=max(1, len(clean)),
+            exclude_account_ids=excluded,
+        )
+        if acc is None:
+            break
+        now = time.time()
+        if attempt > 0 or not str(acc.bearer_token or "").strip() or float(acc.bearer_expires_at or 0.0) <= now + 120.0:
+            ok, _ = GLOBAL_ELEVEN_POOL.sync_subscription(acc.id)
+            if ok:
+                acc = GLOBAL_ELEVEN_POOL.get_account_by_id(acc.id) or acc
+        token = str(acc.bearer_token or "").strip()
+        if not token:
+            excluded.add(int(acc.id))
+            continue
+        resp = requests.post(
+            url,
+            params=params,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "audio/mpeg",
+            },
+            json=payload,
+            timeout=28,
+        )
+        if resp.status_code == 200 and len(resp.content) > 256:
+            _TTS_CACHE[clean] = resp.content
+            while len(_TTS_CACHE) > 32:
+                _TTS_CACHE.popitem(last=False)
+            return resp.content
+        last_err = f"HTTP {resp.status_code}"
+        if resp.status_code in {401, 403, 429}:
+            excluded.add(int(acc.id))
+            continue
+        break
+    raise HTTPException(status_code=503, detail=f"ElevenLabs TTS unavailable ({last_err})")
 
 
 def _check_rate_limit(client_ip: str) -> None:
@@ -224,7 +310,15 @@ def _call_gemini(prompt: str) -> str:
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "service": "eris-portfolio-web", "model": GEMINI_MODEL, "sessions": len(_SESSIONS)}
+    return {"ok": True, "service": "eris-portfolio-web", "model": GEMINI_MODEL, "tts": "eleven_v3_vi", "sessions": len(_SESSIONS)}
+
+
+@app.post("/api/tts")
+def tts(req: TtsRequest, request: Request) -> Response:
+    client_ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "unknown")).split(",")[0].strip()
+    _check_tts_rate_limit(client_ip)
+    mp3_bytes = _synthesize_vi_mp3(req.text)
+    return Response(content=mp3_bytes, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/chat", response_model=ChatResponse)
