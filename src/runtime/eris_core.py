@@ -485,10 +485,13 @@ class ErisCleanRuntime:
             if expected_gen is not None and self._continuation_gen != expected_gen:
                 return {"turn_id": turn_id, "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": tool_events}
 
-            # Update INFJ mood + persist history + periodic Gemini auto-memory consolidation
-            self._update_mood_from_turn(user_text)
+            # Update INFJ mood + persist history (skip internal proactive/continuation cues as fake user turns)
+            if not proactive:
+                self._update_mood_from_turn(user_text)
             now_ts = time.time()
-            self._history.append({"role": "user", "content": user_text, "ts": now_ts})
+            is_internal_cue = proactive or user_text.lstrip().startswith(("[CONTINUATION_DUE]", "[AUTONOMOUS_SIGNAL]"))
+            if not is_internal_cue:
+                self._history.append({"role": "user", "content": user_text, "ts": now_ts})
             self._history.append({"role": "assistant", "content": say_text, "ts": now_ts})
             if len(self._history) > 24:
                 overflow = self._history[:-16]
