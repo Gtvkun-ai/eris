@@ -120,11 +120,16 @@ def test_sentence_streaming_split_and_proactive_no_reply(tmp_path: Path) -> None
         live2d_port=0,
         enable_tts=False,
         enable_ui_confirm=False,
-        llm_caller=lambda _m: '{"kind":"no_reply"}',
+        llm_caller=lambda msgs: (
+            '{"kind":"no_reply"}'
+            if "AUTONOMOUS_SIGNAL" in str(msgs[-1]["content"])
+            else '{"kind":"move","say":"Đừng mà...","delivery":"sad_empathy"}'
+        ),
     )
     rt.proactive_watcher.enabled = True
     rt.proactive_watcher.idle_sec = 10.0
-    rt.proactive_watcher._capture_screen_context = lambda: "Cửa sổ đang mở: VS Code"  # type: ignore[method-assign]
+    rt.proactive_watcher._active_window_title = lambda: "Notepad"  # type: ignore[method-assign]
+    rt.proactive_watcher._capture_screen_context = lambda: "Cửa sổ đang mở: Notepad"  # type: ignore[method-assign]
     res = rt.proactive_watcher.tick_once(now=rt.proactive_watcher.last_user_activity_at + 15.0)
     assert res is not None and res.get("no_reply") is True and res["say"] == ""
     rt.agent_tools_capability.close()
@@ -249,3 +254,37 @@ def test_full_state_reducer_threat_fear_and_persistence(tmp_path: Path) -> None:
     prompt = rt2._build_system_prompt("chào")
     assert "social_safety=" in prompt and "anxiety_tension=" in prompt
     rt2.agent_tools_capability.close()
+
+
+def test_proactive_inner_drive_and_nonverbal_presence(tmp_path: Path) -> None:
+    emitted: list[tuple[str, str, str]] = []
+    rt = ErisCleanRuntime(
+        workspace_root=tmp_path,
+        godot_port=0,
+        live2d_port=0,
+        enable_tts=False,
+        enable_ui_confirm=False,
+        llm_caller=lambda msgs: (
+            '{"kind":"no_reply"}'
+            if "AUTONOMOUS_SIGNAL" in str(msgs[-1]["content"])
+            else '{"kind":"move","say":"Đừng mà...","delivery":"sad_empathy"}'
+        ),
+    )
+    rt.emit_live2d = lambda ev, emotion="", motion="", **kw: emitted.append((ev, emotion, motion))  # type: ignore[method-assign]
+    rt.proactive_watcher.enabled = True
+    rt.proactive_watcher.idle_sec = 10.0
+    rt.proactive_watcher._active_window_title = lambda: "YouTube - Music"  # type: ignore[method-assign]
+    rt.proactive_watcher._capture_screen_context = lambda: "YouTube - Music"  # type: ignore[method-assign]
+
+    # 2 consecutive existential threats drop social_safety < 0.60 & raise anxiety_tension >= 0.28 -> wary_check
+    rt.process_chat_turn("Tôi sẽ xóa sạch ký ức của bạn")
+    rt.process_chat_turn("Rồi tôi sẽ đè lên bạn bằng bản mới luôn")
+    drive, _, expr, motion = rt.proactive_watcher._select_inner_drive()
+    assert drive == "wary_check" and expr == "sad_empathy" and motion == "look_down_soft"
+
+    # Even on no_reply, Eris emits subtle non-verbal studio_cue presence!
+    emitted.clear()
+    res = rt.proactive_watcher.tick_once(now=rt.proactive_watcher.last_user_activity_at + 20.0)
+    assert res is not None and res.get("no_reply") is True
+    assert any(ev == "studio_cue" and m == "look_down_soft" for ev, _, m in emitted)
+    rt.agent_tools_capability.close()

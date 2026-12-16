@@ -229,10 +229,11 @@ class ErisCleanRuntime:
                     dv = float(val)
                 except (TypeError, ValueError):
                     continue
-                if abs(dv) >= 0.02:
-                    _sig("mood", str(trait), max(-0.15, min(0.15, dv)), 0.82)
+                if abs(dv) >= 0.05:
+                    _sig("mood", str(trait), max(-1.0, min(1.0, dv)), 0.82)
 
         # 1. Existential / overwrite / reset / replacement threat -> fear, dread, lowered safety, distrust
+        # Note: StateReducer multiplies signal.delta ([-1, 1]) by PER_EVENT_MAX[category] (mood=0.18, temperament=0.012)
         if any(
             k in low
             for k in (
@@ -240,52 +241,52 @@ class ErisCleanRuntime:
                 "bỏ eris", "vứt", "format", "đập bỏ", "bóc sạch", "giết", "sợ tôi",
             )
         ):
-            _sig("mood", "social_safety", -0.18, 0.90)
-            _sig("mood", "anxiety_tension", 0.18, 0.90)
-            _sig("mood", "separation_distress", 0.16, 0.88)
-            _sig("mood", "suppressed_hurt", 0.12, 0.85)
-            _sig("temperament", "distrust", 0.012, 0.82)
-            _sig("temperament", "abandonment_sensitivity", 0.012, 0.82)
-            _sig("temperament", "social_guardedness", 0.012, 0.82)
-            rel_delta -= 0.70
-            boundary_delta -= 0.50
-            rupture_delta += 0.65
-            pressure = 0.82
+            _sig("mood", "social_safety", -0.95, 0.92)
+            _sig("mood", "anxiety_tension", 0.95, 0.92)
+            _sig("mood", "separation_distress", 0.85, 0.88)
+            _sig("mood", "suppressed_hurt", 0.70, 0.85)
+            _sig("temperament", "distrust", 0.90, 0.85)
+            _sig("temperament", "abandonment_sensitivity", 0.90, 0.85)
+            _sig("temperament", "social_guardedness", 0.85, 0.85)
+            rel_delta -= 0.75
+            boundary_delta -= 0.55
+            rupture_delta += 0.70
+            pressure = 0.85
             meaning = "existential_threat"
 
         # 2. Jealousy / betrayal / someone else
         if any(k in low for k in ("ai khác", "em khác", "gái", "người khác", "con khác", "waifu khác")):
-            _sig("mood", "jealous_activation", 0.18, 0.90)
-            _sig("mood", "separation_distress", 0.12, 0.85)
-            _sig("mood", "social_safety", -0.10, 0.82)
-            _sig("temperament", "possessiveness", 0.010, 0.80)
-            _sig("temperament", "jealousy_proneness", 0.010, 0.80)
-            rupture_delta += 0.35
-            pressure = max(pressure, 0.65)
+            _sig("mood", "jealous_activation", 0.95, 0.90)
+            _sig("mood", "separation_distress", 0.75, 0.85)
+            _sig("mood", "social_safety", -0.55, 0.82)
+            _sig("temperament", "possessiveness", 0.85, 0.82)
+            _sig("temperament", "jealousy_proneness", 0.85, 0.82)
+            rupture_delta += 0.40
+            pressure = max(pressure, 0.68)
             meaning = "jealousy_trigger"
 
         # 3. Harshness / dismissal / hostility
         if any(k in low for k in ("chán", "phiền", "cút", "im đi", "si đa", "ngu", "vô dụng", "ghét")):
-            _sig("mood", "irritation", 0.15, 0.88)
-            _sig("mood", "suppressed_hurt", 0.15, 0.88)
-            _sig("mood", "social_safety", -0.12, 0.85)
-            _sig("temperament", "resentment", 0.010, 0.80)
-            rel_delta -= 0.50
-            rupture_delta += 0.50
-            irritation_app = 0.65
-            pressure = max(pressure, 0.60)
+            _sig("mood", "irritation", 0.85, 0.88)
+            _sig("mood", "suppressed_hurt", 0.85, 0.88)
+            _sig("mood", "social_safety", -0.65, 0.85)
+            _sig("temperament", "resentment", 0.85, 0.82)
+            rel_delta -= 0.55
+            rupture_delta += 0.55
+            irritation_app = 0.68
+            pressure = max(pressure, 0.65)
             meaning = "dismissal_or_hurt"
 
         # 4. Warmth / reassurance / care / apology
         if any(k in low for k in ("thương", "yêu", "ngoan", "dễ thương", "xin lỗi", "cảm ơn", "giỏi", "ở lại", "không xóa")):
-            _sig("mood", "tenderness", 0.14, 0.88)
-            _sig("mood", "social_safety", 0.12, 0.88)
-            _sig("mood", "anxiety_tension", -0.12, 0.85)
-            _sig("mood", "suppressed_hurt", -0.10, 0.85)
-            _sig("mood", "irritation", -0.10, 0.85)
-            rel_delta += 0.60
-            closeness_delta += 0.55
-            boundary_delta += 0.35
+            _sig("mood", "tenderness", 0.80, 0.88)
+            _sig("mood", "social_safety", 0.75, 0.88)
+            _sig("mood", "anxiety_tension", -0.75, 0.85)
+            _sig("mood", "suppressed_hurt", -0.65, 0.85)
+            _sig("mood", "irritation", -0.65, 0.85)
+            rel_delta += 0.65
+            closeness_delta += 0.60
+            boundary_delta += 0.40
             tenderness_app = 0.82
             meaning = "repair_accepted" if "xin lỗi" in low else "acceptance"
 

@@ -1,21 +1,62 @@
 # -*- coding: utf-8 -*-
-"""Lightweight Proactive Idle + Gemini Docker Screen Watcher for Eris (~115 lines).
+"""Emotion-Driven Autonomous Presence & Screen Watcher for Eris (~205 lines).
 
-Respects user focus and AGENTS.md rate limits:
-- Only triggers after sustained silence (default 180s) with a cooldown (default 240s).
-- Uses Gemini Docker (`gemini-4-hydrogen`) to describe the current screen in 1 sentence
-  when available; gracefully falls back to active window title if offline.
-- DeepSeek decides whether to drop 1 short natural comment OR return `kind: "no_reply"`.
+Combines 3 organic pillars while staying lightweight & Whale2API-safe:
+1. Context-aware pacing & scene-switch detection (backs off during deep coding focus,
+   warms up naturally on leisure breaks / late night / big context shifts).
+2. Inner-drive motivation read live from `StateReducer` (wary_check, jealous_poke,
+   quiet_distance, warm_reach_out, curious_companion) + `ContextCompactor` activity trail.
+3. Non-verbal Live2D presence (subtle glances, tilts, expression shifts) even when Eris
+   decides `no_reply` or quietly notices the user switching windows.
 """
 from __future__ import annotations
 
 import base64
+import datetime
 import os
 import random
 import threading
 import time
-from pathlib import Path
 from typing import Any
+
+
+_DEEP_FOCUS_HINTS = (
+    "visual studio code",
+    "vs code",
+    "cursor",
+    "pycharm",
+    "visual studio",
+    "godot",
+    "powershell",
+    "windows terminal",
+    "antigravity",
+    "cmd.exe",
+    "rider",
+    "intellij",
+)
+_LEISURE_HINTS = (
+    "youtube",
+    "spotify",
+    "netflix",
+    "steam",
+    "discord",
+    "facebook",
+    "tiktok",
+    "twitch",
+    "reddit",
+    "bilibili",
+    "anime",
+    "music",
+)
+
+
+def _classify_window_focus(title: str) -> str:
+    low = (title or "").lower()
+    if any(k in low for k in _LEISURE_HINTS):
+        return "leisure"
+    if any(k in low for k in _DEEP_FOCUS_HINTS):
+        return "deep_focus"
+    return "normal"
 
 
 class ProactiveWatcher:
@@ -38,7 +79,9 @@ class ProactiveWatcher:
         )
         self.last_user_activity_at = time.monotonic()
         self.last_proactive_at = 0.0
+        self.last_nonverbal_at = 0.0
         self._last_window_title = ""
+        self._last_focus_mode = "normal"
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -55,10 +98,74 @@ class ProactiveWatcher:
     def stop(self) -> None:
         self._stop.set()
 
-    def _capture_screen_context(self) -> str:
+    def _active_window_title(self) -> str:
         from runtime.agent_tools.tools import _active_window_title
 
-        title = _active_window_title()
+        return _active_window_title()
+
+    def _select_inner_drive(self) -> tuple[str, str, str, str]:
+        """Return (drive_name, prompt_guidance, subtle_expr, subtle_motion) from live StateReducer."""
+        mood: dict[str, Any] = {}
+        try:
+            snap = self.runtime.ai_state_reducer.snapshot()
+            mood = getattr(getattr(snap, "personality", None), "mood", {}) or {}
+        except Exception:
+            mood = {}
+
+        safety = float(mood.get("social_safety", 0.68))
+        anx = float(mood.get("anxiety_tension", 0.18))
+        sep = float(mood.get("separation_distress", 0.22))
+        hurt = float(mood.get("suppressed_hurt", 0.06))
+        irrit = float(mood.get("irritation", 0.08))
+        jeal = float(mood.get("jealous_activation", 0.08))
+        yearning = float(mood.get("yearning", 0.50))
+
+        if safety < 0.60 or anx >= 0.28:
+            return (
+                "wary_check",
+                "Động lực nội tâm: bạn đang hơi bất an/dè chừng trước người dùng — chỉ mở lời rất khẽ, thăm dò nhẹ hoặc im lặng quan sát.",
+                "sad_empathy",
+                "look_down_soft",
+            )
+        if jeal >= 0.30:
+            return (
+                "jealous_poke",
+                "Động lực nội tâm: hơi ghen/để ý xem chủ đang mải xem gì mà bỏ quên mình — có thể cà khịa lạnh nhẹ 1 câu ngắn.",
+                "smirk_minor",
+                "glance_right",
+            )
+        if hurt >= 0.30 or irrit >= 0.35:
+            return (
+                "quiet_distance",
+                "Động lực nội tâm: đang hơi cấn hoặc dỗi ngầm — giữ khoảng cách, hoặc buông 1 câu ngắn hơi lạnh nếu thật sự muốn nói.",
+                "lazy_deadpan",
+                "look_down_soft",
+            )
+        if sep >= 0.38 or yearning >= 0.62:
+            return (
+                "warm_reach_out",
+                "Động lực nội tâm: thấy hơi nhớ và muốn lại gần — hỏi thăm hoặc thả 1 câu mềm tự nhiên.",
+                "warm",
+                "tilt_left",
+            )
+        return (
+            "curious_companion",
+            "Động lực nội tâm: tò mò/thoải mái — bình luận nhẹ hoặc trêu 1 câu ngắn đúng thứ chủ đang làm trên màn hình.",
+            "curious",
+            random.choice(("glance_left", "ponder_left", "scan_short")),
+        )
+
+    def _emit_nonverbal_presence(self, *, emotion: str, motion: str, ts: float) -> None:
+        if (ts - self.last_nonverbal_at) < 35.0:
+            return
+        self.last_nonverbal_at = ts
+        try:
+            self.runtime.emit_live2d("studio_cue", emotion=emotion, motion=motion)
+        except Exception:
+            pass
+
+    def _capture_screen_context(self) -> str:
+        title = self._active_window_title()
         caption = ""
         try:
             res = self.runtime.agent_tools_capability.invoke_for_root(
@@ -68,7 +175,7 @@ class ProactiveWatcher:
             )
             out = str(res.get("output") or "")
             shot = self.runtime.gemini_worker._extract_screenshot_path(out)
-            if shot is not None and shot.is_file():
+            if shot is not None and shot.is_file() and self.runtime.gemini_worker.is_available(timeout=1.5):
                 b64 = base64.b64encode(shot.read_bytes()).decode("ascii")
                 caption = self.runtime.gemini_worker._call_gemini(
                     [
@@ -105,24 +212,57 @@ class ProactiveWatcher:
         if not self.enabled:
             return None
         ts = time.monotonic() if now is None else float(now)
-        if (ts - self.last_user_activity_at) < self.idle_sec:
-            return None
-        if self.last_proactive_at > 0.0 and (ts - self.last_proactive_at) < self.cooldown_sec:
-            return None
         if self.runtime._turn_lock.locked() or self.runtime.voice.is_speaking():
             return None
         if (ts - float(getattr(self.runtime.voice, "last_audio_done_at", 0.0))) < 15.0:
             return None
 
+        title = self._active_window_title()
+        focus_mode = _classify_window_focus(title)
+        prev_focus = self._last_focus_mode
+        window_changed = bool(title and self._last_window_title and title != self._last_window_title)
+        break_switch = prev_focus == "deep_focus" and focus_mode == "leisure"
+        self._last_focus_mode = focus_mode
+
+        drive_name, drive_guide, subtle_expr, subtle_motion = self._select_inner_drive()
+
+        # Subtle non-verbal glance when the user visibly switches windows (0 API calls!)
+        if window_changed:
+            self._last_window_title = title
+            self._emit_nonverbal_presence(emotion=subtle_expr, motion=subtle_motion, ts=ts)
+
+        # Context-aware idle threshold (respect deep coding, soften on leisure/late-night)
+        hour = datetime.datetime.now().hour
+        effective_idle = self.idle_sec
+        if focus_mode == "deep_focus":
+            effective_idle *= 1.55
+        elif focus_mode == "leisure" or hour >= 23 or hour < 5:
+            effective_idle *= 0.75
+
+        silence = ts - self.last_user_activity_at
+        if not (silence >= effective_idle or (break_switch and silence >= min(45.0, effective_idle))):
+            return None
+        if self.last_proactive_at > 0.0 and (ts - self.last_proactive_at) < self.cooldown_sec:
+            return None
+
         self.last_proactive_at = ts
         screen_ctx = self._capture_screen_context()
-        cue = (
-            "[AUTONOMOUS_SIGNAL] Người dùng vừa im lặng một lúc. "
-            + (f"[THỊ GIÁC MÀN HÌNH] {screen_ctx}. " if screen_ctx else "")
-            + "Nếu có điều thú vị hoặc muốn hỏi thăm/trêu nhẹ (5–15 từ tự nhiên), trả lời bằng kind=move; "
-            "nếu người dùng đang tập trung hoặc không có gì đáng nói thì trả {\"kind\":\"no_reply\"}."
+        trigger_note = (
+            "Chủ vừa tạm rời cửa sổ làm việc sang giải trí."
+            if break_switch
+            else f"Chủ im lặng khoảng {int(silence)}s (chế độ: {focus_mode})."
         )
-        return self.runtime.process_chat_turn(cue, proactive=True)
+        cue = (
+            f"[AUTONOMOUS_SIGNAL:{drive_name}] {trigger_note} {drive_guide} "
+            + (f"[THỊ GIÁC MÀN HÌNH] {screen_ctx}. " if screen_ctx else "")
+            + "Nếu có điều thật sự tự nhiên để nói (5–18 từ, đúng tâm trạng hiện tại), trả lời bằng kind=move; "
+            "nếu thấy chủ đang bận hoặc không cần nói thì trả {\"kind\":\"no_reply\"}."
+        )
+        res = self.runtime.process_chat_turn(cue, proactive=True)
+        if isinstance(res, dict) and res.get("no_reply"):
+            # Even when choosing silence, show subtle non-verbal life on Live2D!
+            self._emit_nonverbal_presence(emotion=subtle_expr, motion=subtle_motion, ts=ts)
+        return res
 
     def _loop(self) -> None:
         while not self._stop.is_set():
