@@ -128,3 +128,31 @@ def test_sentence_streaming_split_and_proactive_no_reply(tmp_path: Path) -> None
     res = rt.proactive_watcher.tick_once(now=rt.proactive_watcher.last_user_activity_at + 15.0)
     assert res is not None and res.get("no_reply") is True and res["say"] == ""
     rt.agent_tools_capability.close()
+
+
+def test_clean_bubble_text_and_stale_continuation_guard(tmp_path: Path) -> None:
+    assert (
+        ErisCleanRuntime._clean_bubble_text("Ừ, vậy thôi. *nhún vai nhẹ* Tôi vẫn ở đây mà.")
+        == "Ừ, vậy thôi. Tôi vẫn ở đây mà."
+    )
+
+    rt = ErisCleanRuntime(
+        workspace_root=tmp_path,
+        godot_port=0,
+        live2d_port=0,
+        enable_tts=False,
+        enable_ui_confirm=False,
+        llm_caller=lambda _m: '{"kind":"move","say":"*thở dài* Để tôi xem.","delivery":"calm"}',
+    )
+    res = rt.process_chat_turn("test")
+    assert "*" not in res["say"] and res["say"] == "Để tôi xem."
+
+    # Stale continuation (expected_gen != current _continuation_gen) is dropped cleanly
+    stale = rt.process_chat_turn(
+        "[CONTINUATION_DUE]",
+        proactive=True,
+        continuation_depth=1,
+        expected_gen=rt._continuation_gen - 1,
+    )
+    assert stale.get("no_reply") is True and stale["say"] == ""
+    rt.agent_tools_capability.close()

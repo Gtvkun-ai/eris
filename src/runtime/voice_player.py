@@ -234,6 +234,8 @@ class VoicePlayer:
         self.godot_addr = (godot_host, godot_port)
         self.live2d_addr = (live2d_host, live2d_port)
         self._lock = threading.Lock()
+        self._gen_lock = threading.Lock()
+        self._play_gen = 0
         self._cancel_event = threading.Event()
         self._seq = 0
         self.last_audio_done_at = 0.0
@@ -242,6 +244,8 @@ class VoicePlayer:
         return self._lock.locked()
 
     def cancel_current(self) -> None:
+        with self._gen_lock:
+            self._play_gen += 1
         self._cancel_event.set()
         try:
             import sounddevice as sd
@@ -272,9 +276,12 @@ class VoicePlayer:
                 on_audio_ready(0.0)
             return
         self.cancel_current()
+        with self._gen_lock:
+            self._play_gen += 1
+            my_gen = self._play_gen
         threading.Thread(
             target=self._speak_worker,
-            args=(segments, turn_id, emotion, language, on_audio_ready),
+            args=(segments, turn_id, emotion, language, on_audio_ready, my_gen),
             daemon=True,
         ).start()
 
@@ -285,8 +292,11 @@ class VoicePlayer:
         emotion: str,
         language: str,
         on_audio_ready: Any = None,
+        gen: int = 0,
     ) -> None:
         with self._lock:
+            if gen and self._play_gen != gen:
+                return
             self._cancel_event.clear()
             total_segs = len(segments)
             bubble_released = False
@@ -296,20 +306,23 @@ class VoicePlayer:
                 next_future = pool.submit(synthesize_elevenlabs_wav, segments[0], language_hint=language)
 
                 for seg_idx, seg_text in enumerate(segments):
-                    if self._cancel_event.is_set():
+                    if self._cancel_event.is_set() or (gen and self._play_gen != gen):
                         break
                     t0 = time.monotonic()
                     try:
                         wav_bytes = next_future.result(timeout=35.0)
                     except Exception as exc:
                         print(f"[Eris][TTS] Segment {seg_idx + 1}/{total_segs} failed: {exc}", flush=True)
-                        if not bubble_released and callable(on_audio_ready):
+                        if not bubble_released and callable(on_audio_ready) and (not gen or self._play_gen == gen):
                             bubble_released = True
                             on_audio_ready(0.0)
                         break
 
+                    if self._cancel_event.is_set() or (gen and self._play_gen != gen):
+                        break
+
                     # Kick off prefetch of segment (seg_idx + 1) BEFORE playing current segment!
-                    if seg_idx + 1 < total_segs and not self._cancel_event.is_set():
+                    if seg_idx + 1 < total_segs and not self._cancel_event.is_set() and (not gen or self._play_gen == gen):
                         next_future = pool.submit(
                             synthesize_elevenlabs_wav,
                             segments[seg_idx + 1],
@@ -334,6 +347,7 @@ class VoicePlayer:
                             pass
 
                     self._seq += 1
+                    ev_id = f"voice_{self._seq}_{int(time.time() * 1000)}"
                     self._send_udp(
                         self.godot_addr,
                         {
@@ -350,6 +364,7 @@ class VoicePlayer:
                         {
                             "protocol": "eris.stage",
                             "type": "audio_playback_started",
+                            "event_id": ev_id,
                             "turn_id": turn_id,
                             "seq": self._seq,
                             "segment_id": seg_idx,
@@ -392,12 +407,14 @@ class VoicePlayer:
             finally:
                 self.last_audio_done_at = time.monotonic()
                 pool.shutdown(wait=False)
-                if not bubble_released and callable(on_audio_ready):
+                superseded = bool(gen and self._play_gen != gen)
+                if not bubble_released and not superseded and callable(on_audio_ready):
                     try:
                         on_audio_ready(0.0)
                     except Exception:
                         pass
                 self._seq += 1
+                done_ev_id = f"voice_done_{self._seq}_{int(time.time() * 1000)}"
                 self._send_udp(
                     self.godot_addr,
                     {
@@ -414,6 +431,7 @@ class VoicePlayer:
                         {
                             "protocol": "eris.stage",
                             "type": "audio_playback_done",
+                            "event_id": done_ev_id,
                             "turn_id": turn_id,
                             "seq": self._seq,
                             "emotion": emotion,

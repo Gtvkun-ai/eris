@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -24,7 +25,7 @@ class GeminiToolWorker:
         capability: Any,
         base_url: str | None = None,
         model: str | None = None,
-        timeout_sec: int = 45,
+        timeout_sec: int = 22,
         caller: Callable[[list[dict[str, Any]]], str] | None = None,
     ) -> None:
         self.capability = capability
@@ -40,6 +41,51 @@ class GeminiToolWorker:
         ).strip()
         self.timeout_sec = max(5, int(timeout_sec))
         self._caller = caller
+        self._unhealthy_until = 0.0
+
+    def is_available(self, *, timeout: float = 2.0) -> bool:
+        if self._caller is not None:
+            return True
+        if time.monotonic() < self._unhealthy_until:
+            return False
+        try:
+            r = requests.get(f"{self.base_url}/models", timeout=timeout)
+            if r.status_code < 400:
+                return True
+        except Exception:
+            pass
+        self._unhealthy_until = time.monotonic() + 12.0
+        return False
+
+    def translate_to_japanese(self, text: str, *, timeout: float = 8.0) -> str:
+        """Fast fallback translation to natural Japanese when primary LLM omits speech_ja."""
+        clean = (text or "").strip()
+        if not clean or not self.is_available(timeout=1.5):
+            return ""
+        try:
+            messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        "Translate the user's Vietnamese dialogue line into natural, concise spoken Japanese "
+                        "(casual-intimate female tone, no roleplay *actions*, no quotes, output ONLY the Japanese text)."
+                    ),
+                },
+                {"role": "user", "content": clean[:360]},
+            ]
+            if self._caller is not None:
+                return self._caller(messages).strip()
+            resp = requests.post(
+                f"{self.base_url}/chat/completions",
+                headers={"Content-Type": "application/json"},
+                json={"model": self.model, "messages": messages, "stream": False},
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            out = str(resp.json()["choices"][0]["message"].get("content") or "").strip()
+            return out.strip('"“”「」')
+        except Exception:
+            return ""
 
     def _call_gemini(self, messages: list[dict[str, Any]]) -> str:
         if self._caller is not None:
@@ -74,13 +120,19 @@ class GeminiToolWorker:
         p = Path(m.group(1).strip())
         return p if p.is_file() else None
 
-    def run_task(self, task: str, *, max_steps: int = 5) -> dict[str, Any]:
+    def run_task(self, task: str, *, max_steps: int = 4) -> dict[str, Any]:
+        if not self.is_available(timeout=2.0):
+            return {
+                "status": "unavailable",
+                "facts": f"Gemini Docker ({self.base_url}) không phản hồi trong 2s — hãy dùng trực tiếp agent_tools (read_file/list_dir/search_files).",
+                "tool_events": [],
+            }
         tools = self.capability.registry.list_tools()
         tool_catalog = "\n".join(f"- {t.name}: {t.description}" for t in tools)
         system_prompt = (
-            "Bạn là Gemini Tool & Vision Worker nội bộ cho Eris.\n"
-            "Nhiệm vụ: dùng các tool dưới đây để thu thập dữ kiện thật trên máy (đọc file, tìm code, nhìn ảnh màn hình, gọi MCP) "
-            "rồi trả về bản tóm tắt NGẮN GỌN, CHÍNH XÁC (chỉ nêu sự thật đã kiểm chứng, không đóng vai).\n"
+            "Bạn là Gemini Tool & Vision Worker nội bộ chạy TRỰC TIẾP trên máy Windows local của người dùng.\n"
+            "Nhiệm vụ: dùng các tool dưới đây để thu thập dữ kiện thật trên máy (ưu tiên list_dir, read_file, search_files cho đường dẫn C:\\...; "
+            "tránh gọi run_shell trừ khi thật sự cần) rồi trả về bản tóm tắt NGẮN GỌN, CHÍNH XÁC.\n"
             f"Danh sách tool:\n{tool_catalog}\n\n"
             'Để gọi tool, chỉ trả về JSON: {"tool": "<tên_tool>", "args": {...}}\n'
             'Khi đã đủ dữ kiện để báo cáo lại cho Eris, chỉ trả về JSON: {"done": true, "facts": "<tóm tắt ngắn gọn>"}'

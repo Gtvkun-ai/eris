@@ -306,11 +306,14 @@ class ErisCleanRuntime:
         parts.append(
             "[CÔNG CỤ AGENT HIỆN ĐẠI (Gemini Tool Worker & agent_tools)]\n"
             f"Danh sách tool thật: {', '.join(tools)}\n"
-            '- Nếu người dùng hỏi về file, code, màn hình, giờ/ứng dụng đang mở, hoặc cần tra cứu trên máy: '
-            'CHỦ ĐỘNG gọi {"kind":"delegate_tools","task":"<mô tả ngắn việc cần kiểm tra>"} hoặc '
-            '{"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}}.\n'
+            "- Bạn đang chạy TRỰC TIẾP trên chính máy Windows local của người dùng (ổ C:\\...). "
+            "Khi người dùng đưa đường dẫn trên máy, bạn với tới được bình thường: ưu tiên gọi trực tiếp `list_dir`, `read_file`, `search_files` "
+            "(KHÔNG xin `run_shell` nếu chỉ cần xem/đọc file, và KHÔNG nói 'đường dẫn trên máy bạn không với tới được').\n"
+            '- Có thể gọi {"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}} trực tiếp '
+            'hoặc giao nhiều bước cho worker qua {"kind":"delegate_tools","task":"<mô tả ngắn>"}.\n'
             '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>","after":"wait_user|may_continue|continue_self"}.\n'
-            "- LUÔN điền `speech_ja` bằng tiếng Nhật tự nhiên ngắn gọn khớp ý `say` (KHÔNG viết hành động trong dấu `*...*` như `*né nhẹ*` vào `say` hay `speech_ja`).\n"
+            "- TUYỆT ĐỐI KHÔNG viết hành động trong dấu `*...*` (như `*thở dài*`, `*nghiêng đầu*`) vào `say` hay `speech_ja` — Live2D tự diễn biểu cảm rồi. "
+            "Giữ câu nói ngắn gọn tự nhiên như chat thật (1–3 câu), LUÔN điền `speech_ja` bằng tiếng Nhật khớp ý `say`.\n"
             '- NHỊP NÓI ĐA LƯỢT (after): Dùng `after="continue_self"` khi muốn nói tiếp ngay 1 ý phụ/nhấn mạnh sau khi nói xong câu này (như kiểu "À mà khoan…"), '
             'hoặc `after="may_continue"` nếu muốn đợi vài giây rồi chêm thêm 1 câu ngắn nếu user chưa đáp; bình thường dùng `after="wait_user"`.\n'
             "- ĐA DẠNG BIỂU CẢM: Đừng lặp mãi `teehee`! Chọn đúng cảm xúc thật của câu nói "
@@ -362,6 +365,14 @@ class ErisCleanRuntime:
         except Exception:
             return None
 
+    @staticmethod
+    def _clean_bubble_text(text: str) -> str:
+        """Strip *roleplay stage directions* so Godot speech bubbles stay clean & natural."""
+        cleaned = re.sub(r"\*[^*\n]{1,120}\*", " ", text or "")
+        cleaned = re.sub(r"\s+([,.;!?…])", r"\1", cleaned)
+        cleaned = " ".join(cleaned.split()).strip()
+        return cleaned
+
     def _schedule_continuation(self, *, after_mode: str, delay_sec: float, depth: int) -> None:
         if depth >= 2 or after_mode not in {"continue_self", "may_continue"}:
             return
@@ -378,7 +389,7 @@ class ErisCleanRuntime:
                 "Nếu có 1 câu chêm ngắn tự nhiên thì nói (after=wait_user), không thì trả {\"kind\":\"no_reply\"}."
             )
             try:
-                self.process_chat_turn(cue, proactive=True, continuation_depth=depth + 1)
+                self.process_chat_turn(cue, proactive=True, continuation_depth=depth + 1, expected_gen=gen)
             except Exception as exc:
                 print(f"[Eris][Continue][WARN] {exc}", flush=True)
 
@@ -393,8 +404,11 @@ class ErisCleanRuntime:
         force_expression: str = "",
         proactive: bool = False,
         continuation_depth: int = 0,
+        expected_gen: int | None = None,
     ) -> dict[str, Any]:
         with self._turn_lock:
+            if expected_gen is not None and self._continuation_gen != expected_gen:
+                return {"turn_id": "", "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": []}
             turn_id = f"turn_{uuid.uuid4().hex[:8]}"
             if not proactive:
                 self._continuation_gen += 1
@@ -455,8 +469,12 @@ class ErisCleanRuntime:
                     say_text = raw.strip()
                 break
 
+            say_text = self._clean_bubble_text(say_text)
+            speech_ja = self._clean_bubble_text(speech_ja)
             if not say_text:
                 say_text = "Ừm… tôi nghe đây."
+            if expected_gen is not None and self._continuation_gen != expected_gen:
+                return {"turn_id": turn_id, "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": tool_events}
 
             # Update INFJ mood + persist history + periodic Gemini auto-memory consolidation
             self._update_mood_from_turn(user_text)
@@ -502,10 +520,12 @@ class ErisCleanRuntime:
                 # Default to Japanese voice (speech_ja); show audio_buffering until WAV is ready so text & voice sync!
                 self.emit_live2d("audio_buffering", emotion=final_expr, turn_id=turn_id, status_label="Eris đang chuẩn bị giọng…")
                 prefer_lang = (os.getenv("ERIS_TTS_LANG", "ja") or "ja").strip().lower()
+                if prefer_lang == "ja" and not speech_ja:
+                    speech_ja = self._clean_bubble_text(self.gemini_worker.translate_to_japanese(say_text))
                 if prefer_lang == "ja" and speech_ja:
                     tts_text, tts_lang = speech_ja, "ja"
                 else:
-                    tts_text, tts_lang = say_text, ("ja" if prefer_lang == "ja" and speech_ja else "vi")
+                    tts_text, tts_lang = say_text, "vi"
                 self.voice.speak_async(
                     tts_text,
                     turn_id=turn_id,
@@ -551,6 +571,7 @@ class ErisCleanRuntime:
         if mtype in {"chat", "user_chat", "force_speak"}:
             text = str(msg.get("message") or msg.get("text") or "").strip()
             if text:
+                self._continuation_gen += 1
                 threading.Thread(target=self.process_chat_turn, args=(text,), daemon=True).start()
             return
         if mtype == "settings_health":
