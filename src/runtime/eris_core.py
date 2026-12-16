@@ -144,6 +144,7 @@ class ErisCleanRuntime:
         self._turn_lock = threading.Lock()
         self._last_llm_at = 0.0
         self._seq = 0
+        self._active_study_notes: dict[str, Any] | None = None
 
     def _load_history(self) -> list[dict[str, Any]]:
         if self._history_path.is_file():
@@ -510,20 +511,38 @@ class ErisCleanRuntime:
             mem_lines = "\n".join(f"- [{r['kind']}] {r['content']}" for r in recalled)
             parts.append(f"[KÝ ỨC LIÊN QUAN]\n{mem_lines}")
 
+        if self._active_study_notes and (time.monotonic() - float(self._active_study_notes.get("ts", 0.0))) <= 600.0:
+            study_facts = str(self._active_study_notes.get("facts") or "").strip()
+            if study_facts:
+                parts.append(
+                    "[TÀI LIỆU / TRANG ĐANG MỞ SẴN TRÊN BÀN (dùng ngay để giảng tiếp, KHÔNG cần gọi lại worker nếu câu trả lời đã nằm ở đây)]\n"
+                    + study_facts[:1800]
+                )
+
         tools = [t.name for t in self.agent_tools_capability.registry.list_tools()]
         parts.append(
             "[CÔNG CỤ AGENT HIỆN ĐẠI (Gemini Tool Worker & agent_tools)]\n"
             f"Danh sách tool thật: {', '.join(tools)}\n"
             "- Bạn đang chạy TRỰC TIẾP trên chính máy Windows local của người dùng (ổ C:\\...). "
-            "Khi người dùng đưa đường dẫn trên máy, bạn với tới được bình thường: ưu tiên gọi trực tiếp `list_dir`, `read_file`, `search_files` "
+            "Khi người dùng đưa đường dẫn trên máy (kể cả `file:///...` hay file `.pdf`), bạn với tới và đọc được bình thường "
             "(KHÔNG xin `run_shell` nếu chỉ cần xem/đọc file, và KHÔNG nói 'đường dẫn trên máy bạn không với tới được').\n"
-            '- Có thể gọi {"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}} trực tiếp '
-            'hoặc giao nhiều bước cho worker qua {"kind":"delegate_tools","task":"<mô tả ngắn>"}.\n'
+            '- **QUY TẮC CHỌN TOOL:** Với file `.pdf` / tài liệu dài / đồ án nhiều file, **LUÔN ưu tiên giao trọn gói cho worker** qua '
+            '{"kind":"delegate_tools","task":"<mô tả cụ thể + giữ nguyên đường dẫn file>",'
+            '"preamble":"<1 câu ngắn tự nhiên nói ngay lúc bắt đầu dò để không im lặng, vd: Đợi tôi xíu, để tôi lật xem Chương 6 nằm trang nào đã…>",'
+            '"preamble_ja":"<1 câu tiếng Nhật khớp ý preamble>"} để vừa buông câu mở lời vừa cho worker tự tìm đúng số trang và đọc sạch nội dung trong 1 lượt; '
+            'chỉ gọi trực tiếp {"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}} cho tác vụ đơn lẻ 1 bước '
+            '(nếu tự đọc PDF phải dùng `search_files` lấy số trang trước rồi mới gọi `read_file` kèm `start_page`/`end_page`). '
+            'Sau khi có `[GEMINI WORKER FACTS]`, nhớ nối tiếp tự nhiên với câu `preamble`/câu chêm bạn vừa nói, không lặp lại.\n'
             '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>","after":"wait_user|may_continue|continue_self","inner":{"meaning":"neutral|warmth|hurt|threat|jealousy|teasing|repair","open_loop":"<việc chủ đang làm dở nếu có, trống nếu không>","mood_deltas":{"social_safety":0,"anxiety_tension":0}}} (inner giúp cập nhật tâm lý thật và việc dang dở trong StateReducer).\n'
             "- TUYỆT ĐỐI KHÔNG viết hành động trong dấu `*...*` (như `*thở dài*`, `*nghiêng đầu*`) vào `say` hay `speech_ja` — Live2D tự diễn biểu cảm rồi. "
             "Giữ câu nói ngắn gọn tự nhiên như chat thật (1–3 câu), LUÔN điền `speech_ja` bằng tiếng Nhật khớp ý `say`.\n"
             '- NHỊP NÓI ĐA LƯỢT (after): Dùng `after="continue_self"` khi muốn nói tiếp ngay 1 ý phụ/nhấn mạnh sau khi nói xong câu này (như kiểu "À mà khoan…"), '
             'hoặc `after="may_continue"` nếu muốn đợi vài giây rồi chêm thêm 1 câu ngắn nếu user chưa đáp; bình thường dùng `after="wait_user"`.\n'
+            "- CẦM TAY CHỈ VIỆC KHI GIẢNG TÀI LIỆU / CODE: Đừng tuôn một sớ dài hay liệt kê khô như sách giáo khoa. "
+            "Hãy kéo người dùng ngồi học cùng như người thật: chỉ đích danh trang/đoạn vừa đọc thật từ worker "
+            "(kiểu: \"Mở trang 173 ra đi, nhìn ngay câu đầu về IoC nè…\"), giảng gọn **1 ý cốt lõi thật sáng** bằng ví dụ đời thường hoặc cách nói trúng tim interviewer, "
+            "rồi hỏi nhẹ để người dùng theo nhịp (\"Nắm được khúc này chưa, để tôi lật tiếp sang trang 175 nói vụ vòng đời Bean?\"). "
+            "Nếu có 2 nhịp rõ (1 nhịp chỉ trang/gọi chú ý + 1 nhịp giảng ý chính), ưu tiên tách bằng `after=\"continue_self\"` để nghe tự nhiên như nói chuyện thật.\n"
             "- ĐA DẠNG BIỂU CẢM: Đừng lặp mãi `teehee`! Chọn đúng cảm xúc thật của câu nói "
             "(calm, warm, curious, smirk_minor, smirk_disdain, lazy_deadpan, blush_affection, angry_pout, sad_empathy, crying_tears, yan_warning)."
         )
@@ -561,25 +580,110 @@ class ErisCleanRuntime:
         return str(resp.json()["choices"][0]["message"].get("content") or "").strip()
 
     @staticmethod
-    def _extract_json(raw: str) -> dict[str, Any] | None:
-        text = raw.strip()
+    def _strip_search_banner(text: str) -> str:
+        return re.sub(r"^(?:已?搜索到\s*\d+\s*个网页\s*)+", "", (text or "").strip()).strip()
+
+    @classmethod
+    def _extract_json(cls, raw: str) -> dict[str, Any] | None:
+        text = cls._strip_search_banner(raw)
         m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.S)
         cand = m.group(1) if m else (text if text.startswith("{") and text.endswith("}") else "")
+        if not cand:
+            start = text.find("{")
+            end = text.rfind("}")
+            if start != -1 and end > start:
+                cand = text[start : end + 1]
         if not cand:
             return None
         try:
             obj = json.loads(cand)
-            return obj if isinstance(obj, dict) else None
+            if isinstance(obj, dict) and (m or (text.startswith("{") and text.endswith("}")) or "kind" in obj):
+                return obj
+            return None
         except Exception:
             return None
 
-    @staticmethod
-    def _clean_bubble_text(text: str) -> str:
-        """Strip *roleplay stage directions* so Godot speech bubbles stay clean & natural."""
-        cleaned = re.sub(r"\*[^*\n]{1,120}\*", " ", text or "")
+    _ROLEPLAY_RE = re.compile(
+        r"\*(?:\s*(?:thở dài|cười|mỉm cười|nghiêng đầu|khựng lại|nhìn|liếc|gật đầu|lắc đầu|"
+        r"nheo mắt|chớp mắt|nhún vai|cau mày|đỏ mặt|im lặng|ngập ngừng|hừ nhẹ|bĩu môi|"
+        r"sighs?|laughs?|smiles?|tilts?|nods?|blinks?|pauses?|shrugs?|frowns?|blushes?)[^*\n]{0,100})\*",
+        flags=re.IGNORECASE,
+    )
+
+    @classmethod
+    def _clean_bubble_text(cls, text: str) -> str:
+        """Strip web-search banners, citation URLs, stage directions, and unwrap markdown emphasis."""
+        cleaned = re.sub(r"已?搜索到\s*\d+\s*个网页\s*", "", text or "")
+        cleaned = re.sub(r"\[+\s*\d+\s*\]+\(https?://[^)\s]+\)", "", cleaned)
+        cleaned = re.sub(r"\[([^\]\n]{1,120})\]\(https?://[^)\s]+\)", r"\1", cleaned)
+        cleaned = re.sub(r"\*\*([^*\n]+?)\*\*", r"\1", cleaned)
+        cleaned = re.sub(r"__([^_\n]+?)__", r"\1", cleaned)
+        cleaned = cls._ROLEPLAY_RE.sub(" ", cleaned)
+        # Unwrap remaining *italic* emphasis instead of deleting words mid-sentence
+        cleaned = re.sub(r"\*([^*\n]{1,120})\*", r"\1", cleaned)
         cleaned = re.sub(r"\s+([,.;!?…])", r"\1", cleaned)
         cleaned = " ".join(cleaned.split()).strip()
         return cleaned
+
+    def _emit_interim_yap(
+        self,
+        say_vi: str,
+        speech_ja: str,
+        *,
+        turn_id: str,
+        emotion: str = "curious",
+        interrupt: bool = False,
+        cancel_guard: threading.Event | None = None,
+    ) -> None:
+        """Speak a short natural interim remark asynchronously while the worker is still running."""
+        clean_vi = self._clean_bubble_text(say_vi)
+        clean_ja = self._clean_bubble_text(speech_ja)
+        if not clean_vi:
+            return
+        if cancel_guard is not None and cancel_guard.is_set():
+            return
+        print(f"[Eris][Yap] expr={emotion} | say={clean_vi[:90]}", flush=True)
+
+        def _emit_yap_bubble(dur_ms: float = 0.0) -> None:
+            if cancel_guard is not None and cancel_guard.is_set():
+                return
+            self.emit_live2d("speaking", emotion=emotion, turn_id=turn_id, status_label="Eris đang nói…")
+            self.send_udp(
+                self.godot_addr,
+                {
+                    "text": clean_vi,
+                    "should_speak": True,
+                    "preset_emotion": emotion,
+                    "utterance_turn_id": turn_id,
+                    "delivery_hint": emotion,
+                    "audio_duration_ms": dur_ms,
+                },
+            )
+
+        if not self.enable_tts:
+            _emit_yap_bubble(0.0)
+            return
+
+        def _run_tts() -> None:
+            if cancel_guard is not None and cancel_guard.is_set():
+                return
+            prefer_lang = (os.getenv("ERIS_TTS_LANG", "ja") or "ja").strip().lower()
+            ja_text = clean_ja
+            if prefer_lang == "ja" and not ja_text:
+                ja_text = self._clean_bubble_text(self.gemini_worker.translate_to_japanese(clean_vi))
+            if cancel_guard is not None and cancel_guard.is_set():
+                return
+            tts_text, tts_lang = (ja_text, "ja") if (prefer_lang == "ja" and ja_text) else (clean_vi, "vi")
+            self.voice.speak_async(
+                tts_text,
+                turn_id=turn_id,
+                emotion=emotion,
+                language=tts_lang,
+                on_audio_ready=_emit_yap_bubble,
+                interrupt=interrupt,
+            )
+
+        threading.Thread(target=_run_tts, daemon=True).start()
 
     def _schedule_continuation(self, *, after_mode: str, delay_sec: float, depth: int) -> None:
         if depth >= 2 or after_mode not in {"continue_self", "may_continue"}:
@@ -645,6 +749,7 @@ class ErisCleanRuntime:
             llm_mood_deltas: dict[str, Any] | None = None
             inner_state: dict[str, Any] | None = None
             tool_events: list[dict[str, Any]] = []
+            yapped_lines: list[str] = []
 
             for _step in range(4):
                 raw = self._call_llm(messages)
@@ -653,9 +758,79 @@ class ErisCleanRuntime:
                     return {"turn_id": turn_id, "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": tool_events}
                 if parsed and parsed.get("kind") == "delegate_tools":
                     task_desc = str(parsed.get("task") or user_text).strip()
-                    w_res = self.gemini_worker.run_task(task_desc)
+                    worker_done = threading.Event()
+                    last_yap_at = time.monotonic()
+
+                    # Beat 1: immediate preamble yap (0 extra DeepSeek calls) while worker runs in parallel
+                    preamble_vi = self._clean_bubble_text(str(parsed.get("preamble") or ""))
+                    preamble_ja = self._clean_bubble_text(str(parsed.get("preamble_ja") or ""))
+                    if preamble_vi:
+                        yapped_lines.append(preamble_vi)
+                        last_yap_at = time.monotonic()
+                        self._emit_interim_yap(
+                            preamble_vi,
+                            preamble_ja,
+                            turn_id=turn_id,
+                            emotion="curious",
+                            interrupt=True,
+                            cancel_guard=worker_done,
+                        )
+
+                    # Beat 2: live progress updates from GeminiToolWorker + optional mid-run yap
+                    mid_yap_started = threading.Event()
+
+                    def _on_worker_progress(ev: dict[str, Any]) -> None:
+                        nonlocal last_yap_at
+                        if worker_done.is_set():
+                            return
+                        summary = str(ev.get("summary") or "").strip()
+                        snippet = str(ev.get("snippet") or "").strip()
+                        if summary:
+                            self.emit_live2d(
+                                "thinking_started",
+                                emotion="curious",
+                                motion=random.choice(("glance_left", "glance_right", "ponder_left")),
+                                turn_id=turn_id,
+                                status_label=f"Eris đang dò: {summary[:48]}…",
+                            )
+                        elapsed_since_yap = time.monotonic() - last_yap_at
+                        if (
+                            not mid_yap_started.is_set()
+                            and len(yapped_lines) < 2
+                            and elapsed_since_yap >= 10.0
+                            and snippet
+                            and not self.voice.is_speaking()
+                        ):
+                            mid_yap_started.set()
+                            page_m = re.search(r"trang\s+(\d+(?:-\d+)?)", summary)
+                            if page_m:
+                                pg = page_m.group(1)
+                                y_vi = f"À thấy rồi, nằm ở trang {pg} lận — chờ tôi liếc nhanh nội dung chút nhé…"
+                                y_ja = f"あ、見つけた、{pg}ページだって。ちょっと中身見てみるね…"
+                            else:
+                                y_vi = f"Tôi đang {summary} rồi, chờ thêm chút xíu nhé…"
+                                y_ja = "今チェックしてるから、もうちょっと待ってね…"
+                            yapped_lines.append(y_vi)
+                            last_yap_at = time.monotonic()
+                            self._emit_interim_yap(
+                                y_vi,
+                                y_ja,
+                                turn_id=turn_id,
+                                emotion="curious",
+                                interrupt=False,
+                                cancel_guard=worker_done,
+                            )
+
+                    w_res = self.gemini_worker.run_task(task_desc, on_progress=_on_worker_progress)
+                    worker_done.set()
                     tool_events.extend(w_res.get("tool_events") or [])
                     facts = str(w_res.get("facts") or "").strip()
+                    if w_res.get("status") == "ok" and len(facts) >= 25:
+                        self._active_study_notes = {
+                            "task": task_desc[:180],
+                            "facts": facts[:2200],
+                            "ts": time.monotonic(),
+                        }
                     if w_res.get("status") == "ok" and len(facts) >= 25 and tool_events:
                         try:
                             mem_line = facts[:360]
@@ -665,10 +840,16 @@ class ErisCleanRuntime:
                         except Exception:
                             pass
                     messages.append({"role": "assistant", "content": raw})
+                    yap_note = (
+                        "\n[BẠN ĐÃ NÓI CHÊM TRONG LÚC DÒ (KHÔNG lặp lại, hãy nối tiếp tự nhiên)]: "
+                        + " / ".join(yapped_lines)
+                        if yapped_lines
+                        else ""
+                    )
                     messages.append(
                         {
                             "role": "user",
-                            "content": f"[GEMINI WORKER FACTS ({w_res.get('status')})]\n{facts[:3000]}",
+                            "content": f"[GEMINI WORKER FACTS ({w_res.get('status')})]\n{facts[:3000]}{yap_note}",
                         }
                     )
                     continue
@@ -748,10 +929,14 @@ class ErisCleanRuntime:
                     },
                 )
                 if after_mode in {"continue_self", "may_continue"} and continuation_depth < 2:
-                    extra_pause = 0.7 if after_mode == "continue_self" else 3.8
+                    if after_mode == "continue_self":
+                        # Prefetch & synth beat 2 while beat 1 is still playing so voice queues with ~0s gap!
+                        delay = 1.5 if self.enable_tts else 0.4
+                    else:
+                        delay = (dur_ms / 1000.0) + 3.8
                     self._schedule_continuation(
                         after_mode=after_mode,
-                        delay_sec=(dur_ms / 1000.0) + extra_pause,
+                        delay_sec=delay,
                         depth=continuation_depth,
                     )
 
@@ -777,6 +962,7 @@ class ErisCleanRuntime:
                     emotion=final_expr,
                     language=tts_lang,
                     on_audio_ready=_emit_speech_bubble,
+                    interrupt=(not bool(yapped_lines) and continuation_depth == 0),
                 )
             else:
                 _emit_speech_bubble(0.0)
@@ -787,6 +973,7 @@ class ErisCleanRuntime:
                 "say": say_text,
                 "expression": final_expr,
                 "tool_events": tool_events,
+                "yapped": yapped_lines,
             }
 
     def handle_packet(self, msg: dict[str, Any]) -> None:

@@ -149,7 +149,80 @@ class GeminiToolWorker:
         p = Path(m.group(1).strip())
         return p if p.is_file() else None
 
-    def run_task(self, task: str, *, max_steps: int = 5) -> dict[str, Any]:
+    def compose_progress_yap(
+        self,
+        *,
+        user_text: str,
+        progress_summary: str,
+        snippet: str,
+        already_said: str = "",
+        timeout: float = 8.0,
+    ) -> tuple[str, str]:
+        """Generate a 1-sentence natural Eris mid-work remark via Gemini (0 calls to DeepSeek 5103)."""
+        if not self.is_available(timeout=1.5):
+            return ("", "")
+        prompt = (
+            "Bạn là Eris (cô bạn đồng hành thông minh, tự nhiên, hơi dí dỏm, xưng 'tôi' - 'bạn').\n"
+            f"Người dùng vừa nhờ: {user_text[:220]}\n"
+            f"Bạn vừa nói mở đầu: {already_said[:160] or '(chưa nói gì)'}\n"
+            f"Tiến độ vừa tìm thấy: {progress_summary}\n"
+            f"Trích đoạn mới đọc được:\n{snippet[:450]}\n\n"
+            "Hãy viết ĐÚNG 1 câu ngắn tự nhiên (10-22 chữ tiếng Việt) để nói chêm trong lúc vẫn đang đọc tiếp "
+            "(kiểu: 'À thấy rồi, nằm tận trang 173 lận — chờ tôi liếc nhanh câu đầu cái đã…'). "
+            "KHÔNG lặp lại câu mở đầu, KHÔNG dùng dấu *hành động*, KHÔNG giảng dài vì lát nữa mới chốt.\n"
+            'Trả về JSON duy nhất: {"say":"<1 câu tiếng Việt>","speech_ja":"<1 câu tiếng Nhật khớp ý>"}'
+        )
+        try:
+            if self._caller is not None:
+                raw = self._caller([{"role": "user", "content": prompt}])
+            else:
+                resp = requests.post(
+                    f"{self.base_url}/chat/completions",
+                    headers={"Content-Type": "application/json"},
+                    json={"model": self.model, "messages": [{"role": "user", "content": prompt}], "stream": False},
+                    timeout=timeout,
+                )
+                resp.raise_for_status()
+                raw = str(resp.json()["choices"][0]["message"].get("content") or "").strip()
+            parsed = self._extract_json(raw)
+            if parsed and parsed.get("say"):
+                return (str(parsed.get("say") or "").strip(), str(parsed.get("speech_ja") or "").strip())
+        except Exception:
+            pass
+        return ("", "")
+
+    @staticmethod
+    def _summarize_batch_progress(batch: list[dict[str, Any]], result_blocks: list[str]) -> str:
+        parts: list[str] = []
+        merged = "\n".join(result_blocks)
+        page_hits = re.findall(r":p(\d+):", merged)
+        showing = re.search(r"showing pages (\d+-\d+)", merged)
+        for call in batch:
+            t_name = str(call.get("tool") or "").strip()
+            t_args = call.get("args") or {}
+            if t_name == "search_files" and page_hits:
+                uniq_pages = list(dict.fromkeys(page_hits))[:3]
+                parts.append(f"tìm thấy ở trang {', '.join(uniq_pages)}")
+            elif t_name == "read_file" and showing:
+                parts.append(f"đang đọc trang {showing.group(1)}")
+            elif t_name == "read_file":
+                fn = Path(str(t_args.get("path") or "")).name
+                parts.append(f"đang đọc {fn or 'tài liệu'}")
+            elif t_name == "project_overview":
+                parts.append("đang quét cấu trúc thư mục")
+            elif t_name == "list_dir":
+                parts.append("đang xem danh sách file")
+            else:
+                parts.append(f"đang chạy {t_name}")
+        return "; ".join(dict.fromkeys(parts)) or "đang kiểm tra tài liệu"
+
+    def run_task(
+        self,
+        task: str,
+        *,
+        max_steps: int = 5,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         if not self.is_available(timeout=2.0):
             return {
                 "status": "unavailable",
@@ -162,12 +235,15 @@ class GeminiToolWorker:
             "Bạn là Gemini Tool & Vision Worker nội bộ chạy TRỰC TIẾP trên máy Windows local của người dùng.\n"
             "CHIẾN LƯỢC THÔNG MINH:\n"
             "1. Nếu cần hiểu một thư mục/đồ án: BƯỚC 1 LUÔN gọi `project_overview` (1 phát thấy ngay cây 3 tầng, file mới sửa nhất, git log).\n"
-            "2. Bước tiếp theo có thể gọi NHIỀU tool cùng 1 lượt qua `tools` (vd đọc song song 2-3 file cốt lõi như README.md, package.json, index.html, hoặc file vừa sửa gần nhất).\n"
-            "3. Khi đã đủ dữ kiện thật, chốt ngay `done` bằng bản tóm tắt NGẮN GỌN, CHÍNH XÁC (3-5 câu tiếng Việt, chỉ nêu sự thật đã kiểm chứng, không đóng vai).\n"
+            "2. Nếu cần đọc/giảng một file PDF dài: BƯỚC 1 gọi `search_files(query='<từ khóa/chương>', path='<file.pdf>')` để tìm đúng số trang (`:p173:`), "
+            "rồi BƯỚC 2 gọi `read_file(path='<file.pdf>', start_page=<trang>, end_page=<trang+3>)` để nhảy thẳng vào đúng trang nội dung (KHÔNG quét từ đầu, và KHÔNG cần đọc hết cả 20-30 trang của chương trong 1 lượt — chỉ cần 3-4 trang đầu hoặc đúng trang user hỏi rồi chốt `done` ngay để phản hồi nhanh).\n"
+            "3. Có thể gọi NHIỀU tool cùng 1 lượt qua `tools` (vd đọc song song 2-3 file cốt lõi hoặc vừa search vừa đọc trang mục lục).\n"
+            "4. Khi đã đủ dữ kiện thật, chốt ngay `done` bằng bản tóm tắt NGẮN GỌN, CHÍNH XÁC (chỉ nêu sự thật đã kiểm chứng, không đóng vai). "
+            "Nếu là tài liệu/sách học, ghi rõ **số trang chính xác** (vd trang 173–175), **tiêu đề/câu hỏi thực tế trên trang đó**, và **ý cốt lõi/ví dụ dễ giảng** để Eris cầm tay chỉ việc.\n"
             f"Danh sách tool:\n{tool_catalog}\n\n"
             'Gọi 1 tool: {"tool": "<tên_tool>", "args": {...}}\n'
             'Hoặc gọi nhiều tool song song (tối đa 4): {"tools": [{"tool": "<tên>", "args": {...}}, ...]}\n'
-            'Khi xong: {"done": true, "facts": "<tóm tắt ngắn gọn, chính xác, nêu rõ tên file cốt lõi>"}'
+            'Khi xong: {"done": true, "facts": "<tóm tắt ngắn gọn, chính xác, kèm số trang/tên file và ý cốt lõi đã đọc thật>"}'
         )
 
         messages: list[dict[str, Any]] = [
@@ -227,6 +303,19 @@ class GeminiToolWorker:
 
                 messages.append({"role": "assistant", "content": raw[:700]})
                 merged_res = "\n\n".join(result_blocks)
+                if callable(on_progress):
+                    try:
+                        on_progress(
+                            {
+                                "step": step_idx + 1,
+                                "max_steps": steps,
+                                "tools": [str(c.get("tool") or "") for c in batch],
+                                "summary": self._summarize_batch_progress(batch, result_blocks),
+                                "snippet": merged_res[:450],
+                            }
+                        )
+                    except Exception:
+                        pass
                 remaining = steps - (step_idx + 1)
                 budget_hint = (
                     f"\n[NGÂN SÁCH BƯỚC: còn {remaining} bước — hãy tổng hợp sớm nếu đã đủ dữ kiện]"

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -103,15 +104,19 @@ def load_mcp_servers_into_registry(config_path: Path, registry: Any) -> list[MCP
     except Exception:
         return []
 
+    workspace_root = config_path.resolve().parent.parent
     servers: list[MCPStdioServer] = []
     for name, spec in (cfg.get("mcpServers") or {}).items():
         if not isinstance(spec, dict) or spec.get("disabled"):
             continue
-        cmd = spec.get("command")
-        args = list(spec.get("args") or [])
+        cmd = str(spec.get("command") or "")
+        if cmd == "${PYTHON}":
+            cmd = sys.executable
+        args = [str(a).replace("${WORKSPACE}", str(workspace_root)) for a in (spec.get("args") or [])]
         if not cmd:
             continue
-        srv = MCPStdioServer(name=str(name), command=[str(cmd), *[str(a) for a in args]], env=spec.get("env"))
+        requires_confirm = bool(spec.get("requires_confirm", True))
+        srv = MCPStdioServer(name=str(name), command=[cmd, *args], env=spec.get("env"))
         try:
             tools = srv.start()
             for t in tools:
@@ -125,7 +130,7 @@ def load_mcp_servers_into_registry(config_path: Path, registry: Any) -> list[MCP
                     name=full_name,
                     description=desc,
                     parameters=schema,
-                    requires_confirm=True,
+                    requires_confirm=requires_confirm,
                     handler=lambda _srv=srv, _tn=t_name, **kw: _srv.call_tool(_tn, kw),
                 )
             servers.append(srv)

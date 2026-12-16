@@ -1,0 +1,685 @@
+# -*- coding: utf-8 -*-
+"""Eris Interactive Stage — MCP Stdio Server + Localhost SSE Holographic Panel.
+
+Provides MCP tools for Eris / Gemini Worker to launch and drive real-time interactive
+math & physics simulations (pendulum, projectile, wave, function_plot, or custom_html)
+while Eris explains and asks Socratic follow-up questions.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+UI_DIR = Path(__file__).resolve().parent / "ui"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = int(os.getenv("ERIS_STAGE_PORT", "5188"))
+
+SCENE_DEFAULTS: dict[str, dict[str, Any]] = {
+    "pendulum": {
+        "title": "Con lắc đơn · Dao động điều hòa",
+        "subtitle": "Kéo trực tiếp quả nặng hoặc chỉnh chiều dài dây L, gia tốc trọng trường g",
+        "params": {
+            "length": 1.6,
+            "gravity": 9.81,
+            "angle_deg": 35.0,
+            "damping": 0.008,
+            "mass": 1.0,
+            "show_vectors": True,
+            "show_trail": True,
+            "paused": False,
+        },
+    },
+    "projectile": {
+        "title": "Chuyển động ném xiên · Quỹ đạo Parabol",
+        "subtitle": "Thay đổi vận tốc đầu v₀ và góc ném θ để quan sát tầm xa & độ cao cực đại",
+        "params": {
+            "speed": 26.0,
+            "angle_deg": 45.0,
+            "gravity": 9.81,
+            "height": 0.0,
+            "show_vectors": True,
+            "paused": False,
+        },
+    },
+    "wave": {
+        "title": "Giao thoa & Tổng hợp sóng điều hòa",
+        "subtitle": "Quan sát hai sóng thành phần y₁, y₂ và sóng tổng hợp y = y₁ + y₂ theo thời gian thực",
+        "params": {
+            "amp1": 1.0,
+            "freq1": 1.2,
+            "amp2": 0.8,
+            "freq2": 1.8,
+            "phase_deg": 0.0,
+            "speed": 1.0,
+            "paused": False,
+        },
+    },
+    "function_plot": {
+        "title": "Đồ thị hàm số & Tiếp tuyến trực quan",
+        "subtitle": "Kéo điểm x₀ trên trục hoành để xem đạo hàm f'(x₀) và đường tiếp tuyến thay đổi",
+        "params": {
+            "expression": "sin(x) + 0.35*x",
+            "x0": 1.2,
+            "xmin": -6.0,
+            "xmax": 6.0,
+            "show_tangent": True,
+            "show_derivative": True,
+        },
+    },
+}
+
+TOOLS_SPEC: list[dict[str, Any]] = [
+    {
+        "name": "stage_show",
+        "description": (
+            "Hiện bảng tương tác nổi (Eris Interactive Stage) với mô phỏng Toán/Vật lý thời gian thực "
+            "hoặc HTML/Canvas tùy chỉnh. Tự động mở cửa sổ nổi nếu chưa mở."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scene": {
+                    "type": "string",
+                    "enum": ["pendulum", "projectile", "wave", "function_plot", "custom_html"],
+                    "description": "Loại mô phỏng có sẵn hoặc 'custom_html' cho bài tùy biến.",
+                },
+                "title": {"type": "string", "description": "Tiêu đề ngắn gọn trên HUD."},
+                "subtitle": {"type": "string", "description": "Mô tả / công thức ngắn hiển thị dưới tiêu đề."},
+                "params": {
+                    "type": "object",
+                    "description": (
+                        "Tham số khởi tạo: pendulum(length, gravity, angle_deg, damping, show_vectors, show_trail), "
+                        "projectile(speed, angle_deg, gravity, height), wave(amp1, freq1, amp2, freq2, phase_deg), "
+                        "function_plot(expression, x0, xmin, xmax, show_tangent, show_derivative)."
+                    ),
+                },
+                "custom_html": {
+                    "type": "string",
+                    "description": "Chỉ dùng khi scene='custom_html': đoạn HTML5/Canvas/SVG chạy trong iframe sandbox.",
+                },
+                "question": {
+                    "type": "string",
+                    "description": "Câu hỏi vấn đáp tùy chọn hiện ngay trên thanh Socratic HUD.",
+                },
+                "choices": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Danh sách 2-4 lựa chọn trả lời nhanh (tùy chọn).",
+                },
+                "hint": {"type": "string", "description": "Gợi ý nhỏ cho người học (tùy chọn)."},
+            },
+            "required": ["scene"],
+        },
+    },
+    {
+        "name": "stage_update",
+        "description": (
+            "Cập nhật mượt tham số của mô phỏng đang chạy (không reload trang), "
+            "ví dụ đổi chiều dài dây con lắc, góc ném, hay điểm x₀ trong lúc Eris đang giảng."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "params": {"type": "object", "description": "Các cặp key/value cần cập nhật vào mô phỏng hiện tại."},
+                "title": {"type": "string"},
+                "subtitle": {"type": "string"},
+            },
+            "required": ["params"],
+        },
+    },
+    {
+        "name": "stage_ask",
+        "description": (
+            "Hiển thị câu hỏi vấn đáp / thử thách tương tác ngay trên thanh HUD của Stage "
+            "để người dùng trả lời hoặc tự kéo thông số kiểm chứng."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "Câu hỏi vấn đáp ngắn gọn."},
+                "choices": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Các phương án chọn nhanh (tùy chọn).",
+                },
+                "hint": {"type": "string", "description": "Gợi ý (ẩn sau nút Gợi ý)."},
+                "target_param": {"type": "string", "description": "Tên tham số khuyến khích người dùng tự kéo thử."},
+            },
+            "required": ["question"],
+        },
+    },
+    {
+        "name": "stage_state",
+        "description": (
+            "Đọc trạng thái hiện tại của Stage và các tương tác gần nhất của người dùng "
+            "(tham số người dùng vừa kéo, đáp án vừa chọn) để Eris vấn đáp tiếp theo đúng ngữ cảnh."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "clear_events": {
+                    "type": "boolean",
+                    "description": "Nếu true, xóa hàng đợi sự kiện tương tác sau khi đọc.",
+                }
+            },
+        },
+    },
+    {
+        "name": "stage_hide",
+        "description": "Thu gọn / chuyển Stage về trạng thái chờ khi kết thúc phần minh họa.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+
+class StageHub:
+    """Thread-safe state store and SSE broadcaster for the Interactive Stage."""
+
+    def __init__(self, *, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, auto_launch: bool = True) -> None:
+        self.host = host
+        self.port = port
+        self.auto_launch = auto_launch and os.getenv("ERIS_STAGE_NO_AUTOLAUNCH", "").strip() not in {"1", "true", "yes"}
+        self._lock = threading.Lock()
+        self._clients: list[queue.Queue[str]] = []
+        self._last_launch_ts = 0.0
+        self._revision = 1
+        default = SCENE_DEFAULTS["pendulum"]
+        self._state: dict[str, Any] = {
+            "revision": self._revision,
+            "visible": True,
+            "scene": "pendulum",
+            "title": default["title"],
+            "subtitle": default["subtitle"],
+            "params": dict(default["params"]),
+            "custom_html": "",
+            "prompt": None,
+            "user_events": [],
+            "updated_at": time.time(),
+        }
+
+    @property
+    def url(self) -> str:
+        return f"http://{self.host}:{self.port}/"
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return json.loads(json.dumps(self._state, ensure_ascii=False))
+
+    def subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._clients)
+
+    def subscribe(self) -> queue.Queue[str]:
+        q: queue.Queue[str] = queue.Queue(maxsize=32)
+        with self._lock:
+            self._clients.append(q)
+            payload = json.dumps(self._state, ensure_ascii=False)
+        q.put_nowait(payload)
+        return q
+
+    def unsubscribe(self, q: queue.Queue[str]) -> None:
+        with self._lock:
+            try:
+                self._clients.remove(q)
+            except ValueError:
+                pass
+
+    def _broadcast_locked(self) -> None:
+        self._revision += 1
+        self._state["revision"] = self._revision
+        self._state["updated_at"] = time.time()
+        payload = json.dumps(self._state, ensure_ascii=False)
+        dead: list[queue.Queue[str]] = []
+        for client_q in self._clients:
+            try:
+                if client_q.full():
+                    try:
+                        client_q.get_nowait()
+                    except queue.Empty:
+                        pass
+                client_q.put_nowait(payload)
+            except Exception:
+                dead.append(client_q)
+        for d in dead:
+            try:
+                self._clients.remove(d)
+            except ValueError:
+                pass
+
+    def ensure_window_open(self) -> bool:
+        if not self.auto_launch:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            if self._clients:
+                return False
+            if now - self._last_launch_ts < 4.0:
+                return False
+            self._last_launch_ts = now
+        return launch_app_window(self.url)
+
+    def show_scene(
+        self,
+        *,
+        scene: str,
+        title: str | None = None,
+        subtitle: str | None = None,
+        params: dict[str, Any] | None = None,
+        custom_html: str | None = None,
+        question: str | None = None,
+        choices: list[str] | None = None,
+        hint: str | None = None,
+    ) -> dict[str, Any]:
+        scene_key = str(scene or "pendulum").strip().lower()
+        if scene_key not in {*SCENE_DEFAULTS.keys(), "custom_html"}:
+            scene_key = "pendulum"
+        base = SCENE_DEFAULTS.get(scene_key, {"title": "Eris Stage", "subtitle": "", "params": {}})
+        merged_params = dict(base.get("params") or {})
+        if isinstance(params, dict):
+            merged_params.update(params)
+
+        with self._lock:
+            self._state["visible"] = True
+            self._state["scene"] = scene_key
+            self._state["title"] = str(title or base.get("title") or "Eris Interactive Stage")
+            self._state["subtitle"] = str(subtitle if subtitle is not None else base.get("subtitle") or "")
+            self._state["params"] = merged_params
+            self._state["custom_html"] = str(custom_html or "")[:120_000] if scene_key == "custom_html" else ""
+            if question:
+                self._state["prompt"] = {
+                    "question": str(question),
+                    "choices": [str(c) for c in (choices or [])[:6]],
+                    "hint": str(hint or ""),
+                    "target_param": "",
+                    "selected_choice": None,
+                    "asked_at": time.time(),
+                }
+            elif scene_key != self._state.get("scene"):
+                self._state["prompt"] = None
+            self._broadcast_locked()
+            snap = json.loads(json.dumps(self._state, ensure_ascii=False))
+
+        opened = self.ensure_window_open()
+        snap["window_launched"] = opened
+        return snap
+
+    def update_scene(
+        self,
+        *,
+        params: dict[str, Any],
+        title: str | None = None,
+        subtitle: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._state["visible"] = True
+            if isinstance(params, dict):
+                current_params = dict(self._state.get("params") or {})
+                current_params.update(params)
+                self._state["params"] = current_params
+            if title:
+                self._state["title"] = str(title)
+            if subtitle is not None:
+                self._state["subtitle"] = str(subtitle)
+            self._broadcast_locked()
+            return json.loads(json.dumps(self._state, ensure_ascii=False))
+
+    def ask_question(
+        self,
+        *,
+        question: str,
+        choices: list[str] | None = None,
+        hint: str | None = None,
+        target_param: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._state["visible"] = True
+            self._state["prompt"] = {
+                "question": str(question),
+                "choices": [str(c) for c in (choices or [])[:6]],
+                "hint": str(hint or ""),
+                "target_param": str(target_param or ""),
+                "selected_choice": None,
+                "asked_at": time.time(),
+            }
+            self._broadcast_locked()
+            return json.loads(json.dumps(self._state, ensure_ascii=False))
+
+    def hide(self) -> dict[str, Any]:
+        with self._lock:
+            self._state["visible"] = False
+            self._broadcast_locked()
+            return json.loads(json.dumps(self._state, ensure_ascii=False))
+
+    def record_interaction(self, payload: dict[str, Any]) -> dict[str, Any]:
+        kind = str(payload.get("kind") or "param_change").strip()
+        with self._lock:
+            if isinstance(payload.get("params"), dict):
+                merged = dict(self._state.get("params") or {})
+                merged.update(payload["params"])
+                self._state["params"] = merged
+            if kind == "answer" and isinstance(self._state.get("prompt"), dict):
+                self._state["prompt"]["selected_choice"] = str(payload.get("choice") or "")
+            event = {
+                "kind": kind,
+                "data": payload,
+                "ts": round(time.time(), 3),
+            }
+            events = list(self._state.get("user_events") or [])
+            events.append(event)
+            self._state["user_events"] = events[-25:]
+            self._broadcast_locked()
+            return json.loads(json.dumps(self._state, ensure_ascii=False))
+
+    def read_state(self, *, clear_events: bool = False) -> dict[str, Any]:
+        with self._lock:
+            snap = json.loads(json.dumps(self._state, ensure_ascii=False))
+            if clear_events:
+                self._state["user_events"] = []
+            return snap
+
+
+def launch_app_window(url: str) -> bool:
+    """Open a clean borderless app-mode window on Windows (Edge/Chrome), fallback to default browser."""
+    candidates: list[str] = []
+    if os.name == "nt":
+        program_files = [
+            os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+            os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+            os.environ.get("LOCALAPPDATA", ""),
+        ]
+        rel_paths = [
+            r"Microsoft\Edge\Application\msedge.exe",
+            r"Google\Chrome\Application\chrome.exe",
+            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        ]
+        for base in program_files:
+            if not base:
+                continue
+            for rel in rel_paths:
+                full = Path(base) / rel
+                if full.is_file():
+                    candidates.append(str(full))
+    for exe in ("msedge", "chrome", "google-chrome", "chromium"):
+        found = shutil.which(exe)
+        if found:
+            candidates.append(found)
+
+    for browser_exe in candidates:
+        try:
+            subprocess.Popen(
+                [browser_exe, f"--app={url}", "--window-size=960,680"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except Exception:
+            continue
+    try:
+        return bool(webbrowser.open(url))
+    except Exception:
+        return False
+
+
+def _make_handler(hub: StageHub) -> type[BaseHTTPRequestHandler]:
+    assets = {
+        "/": ("index.html", "text/html; charset=utf-8"),
+        "/index.html": ("index.html", "text/html; charset=utf-8"),
+        "/stage.css": ("stage.css", "text/css; charset=utf-8"),
+        "/stage.js": ("stage.js", "text/javascript; charset=utf-8"),
+    }
+
+    class StageRequestHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            # Never print HTTP access logs to stdout (stdout is reserved for MCP JSON-RPC).
+            return
+
+        def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_json(self, status: int, data: Any) -> None:
+            body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self._send_bytes(status, "application/json; charset=utf-8", body)
+
+        def do_GET(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path == "/api/state":
+                self._send_json(HTTPStatus.OK, hub.snapshot())
+                return
+            if path == "/api/events":
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                q = hub.subscribe()
+                try:
+                    while True:
+                        try:
+                            data = q.get(timeout=15.0)
+                            frame = f"event: state\ndata: {data}\n\n".encode("utf-8")
+                            self.wfile.write(frame)
+                            self.wfile.flush()
+                        except queue.Empty:
+                            self.wfile.write(b": ping\n\n")
+                            self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    pass
+                finally:
+                    hub.unsubscribe(q)
+                return
+            if path in assets:
+                filename, mime = assets[path]
+                file_path = UI_DIR / filename
+                if file_path.is_file():
+                    self._send_bytes(HTTPStatus.OK, mime, file_path.read_bytes())
+                    return
+            self._send_bytes(HTTPStatus.NOT_FOUND, "text/plain; charset=utf-8", b"Not Found")
+
+        def do_POST(self) -> None:
+            path = self.path.split("?", 1)[0]
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            if length < 0 or length > 200_000:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False})
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Expected JSON object")
+            except Exception:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_json"})
+                return
+
+            if path == "/api/interact":
+                snap = hub.record_interaction(payload)
+                self._send_json(HTTPStatus.OK, {"ok": True, "revision": snap["revision"]})
+                return
+            if path == "/api/demo":
+                scene = str(payload.get("scene") or "pendulum")
+                snap = hub.show_scene(
+                    scene=scene,
+                    title=payload.get("title"),
+                    subtitle=payload.get("subtitle"),
+                    params=payload.get("params") if isinstance(payload.get("params"), dict) else None,
+                    custom_html=payload.get("custom_html"),
+                    question=payload.get("question"),
+                    choices=payload.get("choices") if isinstance(payload.get("choices"), list) else None,
+                    hint=payload.get("hint"),
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "state": snap})
+                return
+            if path == "/api/hide":
+                snap = hub.hide()
+                self._send_json(HTTPStatus.OK, {"ok": True, "revision": snap["revision"]})
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False})
+
+    return StageRequestHandler
+
+
+class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def start_http_server(hub: StageHub) -> ThreadingHTTPServer:
+    server = _ReusableThreadingHTTPServer((hub.host, hub.port), _make_handler(hub))
+    hub.port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25}, daemon=True)
+    thread.start()
+    return server
+
+
+def dispatch_tool_call(hub: StageHub, name: str, arguments: dict[str, Any]) -> str:
+    args = arguments if isinstance(arguments, dict) else {}
+    if name == "stage_show":
+        snap = hub.show_scene(
+            scene=str(args.get("scene") or "pendulum"),
+            title=args.get("title"),
+            subtitle=args.get("subtitle"),
+            params=args.get("params") if isinstance(args.get("params"), dict) else None,
+            custom_html=args.get("custom_html"),
+            question=args.get("question"),
+            choices=args.get("choices") if isinstance(args.get("choices"), list) else None,
+            hint=args.get("hint"),
+        )
+        return json.dumps(
+            {
+                "ok": True,
+                "url": hub.url,
+                "scene": snap["scene"],
+                "title": snap["title"],
+                "params": snap["params"],
+                "window_launched": snap.get("window_launched", False),
+                "connected_clients": hub.subscriber_count(),
+            },
+            ensure_ascii=False,
+        )
+    if name == "stage_update":
+        snap = hub.update_scene(
+            params=args.get("params") if isinstance(args.get("params"), dict) else {},
+            title=args.get("title"),
+            subtitle=args.get("subtitle"),
+        )
+        return json.dumps({"ok": True, "scene": snap["scene"], "params": snap["params"]}, ensure_ascii=False)
+    if name == "stage_ask":
+        snap = hub.ask_question(
+            question=str(args.get("question") or ""),
+            choices=args.get("choices") if isinstance(args.get("choices"), list) else None,
+            hint=args.get("hint"),
+            target_param=args.get("target_param"),
+        )
+        return json.dumps({"ok": True, "prompt": snap["prompt"]}, ensure_ascii=False)
+    if name == "stage_state":
+        snap = hub.read_state(clear_events=bool(args.get("clear_events", False)))
+        return json.dumps(
+            {
+                "visible": snap["visible"],
+                "scene": snap["scene"],
+                "params": snap["params"],
+                "prompt": snap["prompt"],
+                "user_events": snap["user_events"],
+                "connected_clients": hub.subscriber_count(),
+            },
+            ensure_ascii=False,
+        )
+    if name == "stage_hide":
+        hub.hide()
+        return json.dumps({"ok": True, "visible": False}, ensure_ascii=False)
+    raise ValueError(f"Unknown stage tool: {name}")
+
+
+def run_mcp_stdio_loop(hub: StageHub) -> None:
+    """Minimal JSON-RPC 2.0 MCP Stdio server loop."""
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        rid = req.get("id")
+        method = str(req.get("method") or "")
+        params = req.get("params") if isinstance(req.get("params"), dict) else {}
+
+        # Notifications have no id and expect no response.
+        if rid is None:
+            continue
+
+        try:
+            if method == "initialize":
+                result: Any = {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "eris-interactive-stage", "version": "1.0.0"},
+                }
+            elif method == "tools/list":
+                result = {"tools": TOOLS_SPEC}
+            elif method == "tools/call":
+                tool_name = str(params.get("name") or "")
+                tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+                text = dispatch_tool_call(hub, tool_name, tool_args)
+                result = {"content": [{"type": "text", "text": text}]}
+            else:
+                raise ValueError(f"Unsupported method: {method}")
+            resp = {"jsonrpc": "2.0", "id": rid, "result": result}
+        except Exception as exc:
+            resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": str(exc)}}
+
+        sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Eris Interactive Stage MCP Server")
+    parser.add_argument("--host", default=DEFAULT_HOST)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--standalone", action="store_true", help="Run HTTP/SSE UI only (no MCP stdio loop)")
+    parser.add_argument("--open", action="store_true", help="Immediately open app window in standalone mode")
+    args = parser.parse_args()
+
+    hub = StageHub(host=args.host, port=args.port, auto_launch=not args.standalone or args.open)
+    httpd = start_http_server(hub)
+    try:
+        if args.standalone:
+            print(f"[Eris Stage] Running at {hub.url}", flush=True)
+            if args.open:
+                launch_app_window(hub.url)
+            while True:
+                time.sleep(1.0)
+        else:
+            run_mcp_stdio_loop(hub)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()

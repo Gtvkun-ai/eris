@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import unquote, urlparse
 
 
 @dataclass
@@ -112,8 +113,32 @@ def register_builtin_tools(
     root = registry.workspace_root
 
     def _resolve(path_str: str) -> Path:
-        p = Path(path_str).expanduser()
-        return p if p.is_absolute() else (root / p).resolve()
+        raw = str(path_str or "").strip().strip('"').strip("'")
+        if raw.lower().startswith("file:"):
+            parsed = urlparse(raw)
+            decoded = unquote(parsed.path or "")
+            if parsed.netloc and parsed.netloc.lower() != "localhost":
+                raw = f"//{parsed.netloc}{decoded}"
+            else:
+                if re.match(r"^/[A-Za-z]:[\\/]", decoded):
+                    decoded = decoded[1:]
+                raw = decoded
+        p = Path(raw).expanduser()
+        if not p.is_absolute():
+            p = (root / p).resolve()
+        if not p.exists() and "%" in raw:
+            alt_raw = unquote(raw)
+            alt_p = Path(alt_raw).expanduser()
+            if not alt_p.is_absolute():
+                alt_p = (root / alt_p).resolve()
+            if alt_p.exists():
+                return alt_p
+        if not p.exists() and p.parent.is_dir():
+            norm_target = re.sub(r"[\s_\-]+", " ", p.name.lower()).strip()
+            for sibling in p.parent.iterdir():
+                if re.sub(r"[\s_\-]+", " ", sibling.name.lower()).strip() == norm_target:
+                    return sibling
+        return p
 
     def tool_project_overview(path: str = ".") -> str:
         """1-shot map of a project: 3-level tree, extension stats, 6 recently modified files, and 5 git commits."""
@@ -193,35 +218,147 @@ def register_builtin_tools(
             entries.append(f"{tag:>10}  {item.name}")
         return f"Directory {target}:\n" + "\n".join(entries)
 
-    def tool_read_file(path: str, start_line: int = 1, max_lines: int = 120) -> str:
+    def _read_pdf_lines(
+        target: Path,
+        *,
+        start_line: int,
+        max_lines: int,
+        page: int | None = None,
+        start_page: int | None = None,
+        end_page: int | None = None,
+    ) -> str:
+        try:
+            from pypdf import PdfReader
+        except ImportError:
+            return f"PDF reader library (pypdf) is not installed; cannot read {target}"
+        reader = PdfReader(str(target))
+        total_pages = len(reader.pages)
+        limit = max(1, min(250, int(max_lines)))
+
+        # Direct page jump mode: instant access to specific page(s) without scanning from page 1
+        if page is not None or start_page is not None or end_page is not None:
+            sp = int(start_page if start_page is not None else (page if page is not None else 1))
+            sp = max(1, min(total_pages, sp))
+            ep = int(end_page if end_page is not None else (sp if page is not None else min(total_pages, sp + 2)))
+            ep = max(sp, min(total_pages, min(ep, sp + 5)))  # cap at 6 pages per call
+            lines: list[str] = []
+            for p_num in range(sp, ep + 1):
+                page_text = (reader.pages[p_num - 1].extract_text() or "").strip()
+                lines.append(f"=== Page {p_num}/{total_pages} ===")
+                if page_text:
+                    lines.extend(ln for ln in page_text.splitlines() if ln.strip())
+            s = max(1, int(start_line)) - 1
+            slice_lines = lines[s : s + limit]
+            numbered = [f"{s + idx + 1:>4}: {ln}" for idx, ln in enumerate(slice_lines)]
+            return (
+                f"PDF {target} (total {total_pages} pages, showing pages {sp}-{ep}, "
+                f"lines {s + 1}-{s + len(slice_lines)} of {len(lines)}):\n" + "\n".join(numbered)
+            )
+
+        s = max(1, int(start_line)) - 1
+        e = s + limit
+        lines = []
+        pages_scanned = 0
+        for page_idx, pdf_page in enumerate(reader.pages, 1):
+            pages_scanned = page_idx
+            page_text = (pdf_page.extract_text() or "").strip()
+            lines.append(f"=== Page {page_idx}/{total_pages} ===")
+            if page_text:
+                lines.extend(ln for ln in page_text.splitlines() if ln.strip())
+            if len(lines) >= e:
+                break
+        slice_lines = lines[s:e]
+        numbered = [f"{s + idx + 1:>4}: {ln}" for idx, ln in enumerate(slice_lines)]
+        return (
+            f"PDF {target} ({total_pages} pages, scanned up to page {pages_scanned}, "
+            f"lines {s + 1}-{s + len(slice_lines)}):\n" + "\n".join(numbered)
+        )
+
+    def tool_read_file(
+        path: str,
+        start_line: int = 1,
+        max_lines: int = 120,
+        page: int | None = None,
+        start_page: int | None = None,
+        end_page: int | None = None,
+    ) -> str:
         target = _resolve(path)
         if not target.is_file():
             return f"File not found: {target}"
+        if target.suffix.lower() == ".pdf":
+            return _read_pdf_lines(
+                target,
+                start_line=start_line,
+                max_lines=max_lines,
+                page=page,
+                start_page=start_page,
+                end_page=end_page,
+            )
         lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
         s = max(1, int(start_line)) - 1
         e = min(len(lines), s + max(1, min(250, int(max_lines))))
         numbered = [f"{i + 1:>4}: {lines[i]}" for i in range(s, e)]
         return f"File {target} (lines {s + 1}-{e} of {len(lines)}):\n" + "\n".join(numbered)
 
+    def _search_pdf_file(fp: Path, pat: re.Pattern[str], *, limit: int) -> list[str]:
+        try:
+            from pypdf import PdfReader
+        except ImportError:
+            return []
+        hits: list[str] = []
+        try:
+            reader = PdfReader(str(fp))
+            for page_idx, page in enumerate(reader.pages, 1):
+                for ln in (page.extract_text() or "").splitlines():
+                    if pat.search(ln):
+                        hits.append(f"{fp.name}:p{page_idx}: {ln.strip()[:140]}")
+                        if len(hits) >= limit:
+                            return hits
+        except Exception:
+            pass
+        return hits
+
     def tool_search_files(query: str, path: str = ".", max_results: int = 25) -> str:
         target = _resolve(path)
         if not target.exists():
             return f"Path not found: {target}"
         pat = re.compile(re.escape(query), re.IGNORECASE)
+        limit = max(1, min(50, int(max_results)))
+        if target.is_file():
+            if target.suffix.lower() == ".pdf":
+                hits = _search_pdf_file(target, pat, limit=limit)
+                return "\n".join(hits) if hits else f"No matches for '{query}' in PDF {target}."
+            hits = []
+            try:
+                for idx, line in enumerate(target.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                    if pat.search(line):
+                        hits.append(f"{target.name}:{idx}: {line.strip()[:140]}")
+                        if len(hits) >= limit:
+                            break
+            except Exception:
+                pass
+            return "\n".join(hits) if hits else f"No matches for '{query}' in {target}."
+
+        # Flexible filename matcher (treats spaces/underscores/hyphens interchangeably)
+        norm_query = re.sub(r"[\s_\-]+", " ", query.strip().lower())
         hits: list[str] = []
         skip_dirs = {".git", ".venv", "__pycache__", "node_modules", ".godot", "exports"}
         for dirpath, dirnames, filenames in os.walk(target):
             dirnames[:] = [d for d in dirnames if d not in skip_dirs]
             for fn in filenames:
+                fp = Path(dirpath) / fn
+                rel = fp.relative_to(target) if fp.is_relative_to(target) else fp
+                if norm_query and norm_query in re.sub(r"[\s_\-]+", " ", fn.lower()):
+                    hits.append(f"[FILE] {rel}")
+                    if len(hits) >= limit:
+                        return "\n".join(hits)
                 if not fn.endswith((".py", ".cs", ".md", ".json", ".js", ".html", ".css", ".txt", ".bat")):
                     continue
-                fp = Path(dirpath) / fn
                 try:
                     for idx, line in enumerate(fp.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
                         if pat.search(line):
-                            rel = fp.relative_to(target) if fp.is_relative_to(target) else fp
                             hits.append(f"{rel}:{idx}: {line.strip()[:140]}")
-                            if len(hits) >= max(1, min(50, int(max_results))):
+                            if len(hits) >= limit:
                                 return "\n".join(hits)
                 except Exception:
                     continue
@@ -315,13 +452,16 @@ def register_builtin_tools(
     )
     registry.register(
         name="read_file",
-        description="Đọc nội dung một file văn bản/code trên máy.",
+        description="Đọc nội dung file văn bản, code hoặc PDF trên máy (hỗ trợ file:///..., với PDF hỗ trợ nhảy thẳng bằng `page` hoặc `start_page`/`end_page`).",
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
                 "start_line": {"type": "integer", "default": 1},
                 "max_lines": {"type": "integer", "default": 120},
+                "page": {"type": "integer", "description": "Số trang PDF cần đọc trực tiếp (1-based)."},
+                "start_page": {"type": "integer", "description": "Trang PDF bắt đầu (1-based)."},
+                "end_page": {"type": "integer", "description": "Trang PDF kết thúc (tối đa 6 trang/lượt)."},
             },
             "required": ["path"],
         },
@@ -329,7 +469,7 @@ def register_builtin_tools(
     )
     registry.register(
         name="search_files",
-        description="Tìm chuỗi từ khóa trong các file code/tài liệu.",
+        description="Tìm chuỗi từ khóa trong file code/tài liệu, trong một file PDF cụ thể, hoặc tìm tên file trong thư mục.",
         parameters={
             "type": "object",
             "properties": {

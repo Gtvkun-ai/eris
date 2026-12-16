@@ -269,16 +269,21 @@ class VoicePlayer:
         emotion: str = "calm",
         language: str = "ja",
         on_audio_ready: Any = None,
+        interrupt: bool = True,
     ) -> None:
         segments = _split_tts_sentences(text)
         if not segments:
             if callable(on_audio_ready):
                 on_audio_ready(0.0)
             return
-        self.cancel_current()
-        with self._gen_lock:
-            self._play_gen += 1
-            my_gen = self._play_gen
+        if interrupt:
+            self.cancel_current()
+            with self._gen_lock:
+                self._play_gen += 1
+                my_gen = self._play_gen
+        else:
+            with self._gen_lock:
+                my_gen = self._play_gen
         threading.Thread(
             target=self._speak_worker,
             args=(segments, turn_id, emotion, language, on_audio_ready, my_gen),
@@ -294,146 +299,149 @@ class VoicePlayer:
         on_audio_ready: Any = None,
         gen: int = 0,
     ) -> None:
-        with self._lock:
-            if gen and self._play_gen != gen:
-                return
-            self._cancel_event.clear()
-            total_segs = len(segments)
-            bubble_released = False
-            pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
-            try:
-                # Prefetch segment 0 immediately; prefetch next segment while current plays!
-                next_future = pool.submit(synthesize_elevenlabs_wav, segments[0], language_hint=language)
+        if gen and self._play_gen != gen:
+            return
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+        # Start synthesizing segment 0 immediately — even while a prior utterance still holds self._lock!
+        next_future = pool.submit(synthesize_elevenlabs_wav, segments[0], language_hint=language)
+        try:
+            with self._lock:
+                if gen and self._play_gen != gen:
+                    return
+                self._cancel_event.clear()
+                total_segs = len(segments)
+                bubble_released = False
+                try:
+                    for seg_idx, seg_text in enumerate(segments):
+                        if self._cancel_event.is_set() or (gen and self._play_gen != gen):
+                            break
+                        t0 = time.monotonic()
+                        try:
+                            wav_bytes = next_future.result(timeout=35.0)
+                        except Exception as exc:
+                            print(f"[Eris][TTS] Segment {seg_idx + 1}/{total_segs} failed: {exc}", flush=True)
+                            if not bubble_released and callable(on_audio_ready) and (not gen or self._play_gen == gen):
+                                bubble_released = True
+                                on_audio_ready(0.0)
+                            break
 
-                for seg_idx, seg_text in enumerate(segments):
-                    if self._cancel_event.is_set() or (gen and self._play_gen != gen):
-                        break
-                    t0 = time.monotonic()
-                    try:
-                        wav_bytes = next_future.result(timeout=35.0)
-                    except Exception as exc:
-                        print(f"[Eris][TTS] Segment {seg_idx + 1}/{total_segs} failed: {exc}", flush=True)
-                        if not bubble_released and callable(on_audio_ready) and (not gen or self._play_gen == gen):
-                            bubble_released = True
-                            on_audio_ready(0.0)
-                        break
+                        if self._cancel_event.is_set() or (gen and self._play_gen != gen):
+                            break
 
-                    if self._cancel_event.is_set() or (gen and self._play_gen != gen):
-                        break
+                        # Kick off prefetch of segment (seg_idx + 1) BEFORE playing current segment!
+                        if seg_idx + 1 < total_segs and not self._cancel_event.is_set() and (not gen or self._play_gen == gen):
+                            next_future = pool.submit(
+                                synthesize_elevenlabs_wav,
+                                segments[seg_idx + 1],
+                                language_hint=language,
+                            )
 
-                    # Kick off prefetch of segment (seg_idx + 1) BEFORE playing current segment!
-                    if seg_idx + 1 < total_segs and not self._cancel_event.is_set() and (not gen or self._play_gen == gen):
-                        next_future = pool.submit(
-                            synthesize_elevenlabs_wav,
-                            segments[seg_idx + 1],
-                            language_hint=language,
+                        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                            sr = wf.getframerate()
+                            frames = wf.readframes(wf.getnframes())
+
+                        envelope, mouth_shape, dur_ms = _build_wav_lip_sync(frames, sr, frame_ms=25)
+                        print(
+                            f"[Eris][TTS] Seg {seg_idx + 1}/{total_segs} OK ({language}, {dur_ms}ms, took {time.monotonic() - t0:.2f}s)",
+                            flush=True,
                         )
 
-                    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-                        sr = wf.getframerate()
-                        frames = wf.readframes(wf.getnframes())
+                        if not bubble_released and callable(on_audio_ready):
+                            bubble_released = True
+                            try:
+                                on_audio_ready(float(dur_ms))
+                            except Exception:
+                                pass
 
-                    envelope, mouth_shape, dur_ms = _build_wav_lip_sync(frames, sr, frame_ms=25)
-                    print(
-                        f"[Eris][TTS] Seg {seg_idx + 1}/{total_segs} OK ({language}, {dur_ms}ms, took {time.monotonic() - t0:.2f}s)",
-                        flush=True,
-                    )
-
-                    if not bubble_released and callable(on_audio_ready):
-                        bubble_released = True
+                        self._seq += 1
+                        ev_id = f"voice_{self._seq}_{int(time.time() * 1000)}"
+                        self._send_udp(
+                            self.godot_addr,
+                            {
+                                "type": "tts_event",
+                                "event_type": "audio_start",
+                                "turn_id": turn_id,
+                                "segment_id": seg_idx,
+                                "segment_count": total_segs,
+                                "audio_duration_ms": float(dur_ms),
+                            },
+                        )
+                        self._send_udp(
+                            self.live2d_addr,
+                            {
+                                "protocol": "eris.stage",
+                                "type": "audio_playback_started",
+                                "event_id": ev_id,
+                                "turn_id": turn_id,
+                                "seq": self._seq,
+                                "segment_id": seg_idx,
+                                "emotion": emotion,
+                                "tts_text": seg_text[:240],
+                                "data": {
+                                    "audio_envelope": envelope,
+                                    "audio_mouth_shape": mouth_shape,
+                                    "audio_frame_ms": 25,
+                                    "audio_duration_ms": dur_ms,
+                                },
+                            },
+                        )
                         try:
-                            on_audio_ready(float(dur_ms))
+                            import numpy as np
+                            import sounddevice as sd
+
+                            pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+                            # Soft 10ms fade-in / 20ms fade-out + 30ms lead / 280ms tail silence
+                            # so Windows PortAudio/WASAPI drains its hardware buffer cleanly without clipping the tail!
+                            fi = min(int(sr * 0.010), len(pcm) // 4)
+                            fo = min(int(sr * 0.020), len(pcm) // 4)
+                            if fi > 0:
+                                pcm[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)
+                            if fo > 0:
+                                pcm[-fo:] *= np.linspace(1.0, 0.0, fo, dtype=np.float32)
+                            lead_pad = np.zeros(int(sr * 0.030), dtype=np.float32)
+                            tail_pad = np.zeros(int(sr * 0.280), dtype=np.float32)
+                            padded = np.concatenate([lead_pad, pcm, tail_pad])
+                            sd.play(padded, samplerate=sr, blocking=True)
+                        except Exception as sd_exc:
+                            print(f"[Eris][TTS][WARN] sounddevice failed ({sd_exc}), falling back to winsound", flush=True)
+                            try:
+                                import winsound
+
+                                winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+                            except Exception as ws_exc:
+                                print(f"[Eris][TTS][ERR] winsound failed: {ws_exc}", flush=True)
+                                time.sleep(max(0.2, dur_ms / 1000.0))
+                finally:
+                    self.last_audio_done_at = time.monotonic()
+                    superseded = bool(gen and self._play_gen != gen)
+                    if not bubble_released and not superseded and callable(on_audio_ready):
+                        try:
+                            on_audio_ready(0.0)
                         except Exception:
                             pass
-
                     self._seq += 1
-                    ev_id = f"voice_{self._seq}_{int(time.time() * 1000)}"
+                    done_ev_id = f"voice_done_{self._seq}_{int(time.time() * 1000)}"
                     self._send_udp(
                         self.godot_addr,
                         {
                             "type": "tts_event",
-                            "event_type": "audio_start",
+                            "event_type": "audio_playback_done",
                             "turn_id": turn_id,
-                            "segment_id": seg_idx,
+                            "segment_id": max(0, total_segs - 1),
                             "segment_count": total_segs,
-                            "audio_duration_ms": float(dur_ms),
                         },
                     )
-                    self._send_udp(
-                        self.live2d_addr,
-                        {
-                            "protocol": "eris.stage",
-                            "type": "audio_playback_started",
-                            "event_id": ev_id,
-                            "turn_id": turn_id,
-                            "seq": self._seq,
-                            "segment_id": seg_idx,
-                            "emotion": emotion,
-                            "tts_text": seg_text[:240],
-                            "data": {
-                                "audio_envelope": envelope,
-                                "audio_mouth_shape": mouth_shape,
-                                "audio_frame_ms": 25,
-                                "audio_duration_ms": dur_ms,
+                    for addr in (self.live2d_addr, self.godot_addr):
+                        self._send_udp(
+                            addr,
+                            {
+                                "protocol": "eris.stage",
+                                "type": "audio_playback_done",
+                                "event_id": done_ev_id,
+                                "turn_id": turn_id,
+                                "seq": self._seq,
+                                "emotion": emotion,
                             },
-                        },
-                    )
-                    try:
-                        import numpy as np
-                        import sounddevice as sd
-
-                        pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-                        # Soft 10ms fade-in / 20ms fade-out + 30ms lead / 280ms tail silence
-                        # so Windows PortAudio/WASAPI drains its hardware buffer cleanly without clipping the tail!
-                        fi = min(int(sr * 0.010), len(pcm) // 4)
-                        fo = min(int(sr * 0.020), len(pcm) // 4)
-                        if fi > 0:
-                            pcm[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)
-                        if fo > 0:
-                            pcm[-fo:] *= np.linspace(1.0, 0.0, fo, dtype=np.float32)
-                        lead_pad = np.zeros(int(sr * 0.030), dtype=np.float32)
-                        tail_pad = np.zeros(int(sr * 0.280), dtype=np.float32)
-                        padded = np.concatenate([lead_pad, pcm, tail_pad])
-                        sd.play(padded, samplerate=sr, blocking=True)
-                    except Exception as sd_exc:
-                        print(f"[Eris][TTS][WARN] sounddevice failed ({sd_exc}), falling back to winsound", flush=True)
-                        try:
-                            import winsound
-
-                            winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
-                        except Exception as ws_exc:
-                            print(f"[Eris][TTS][ERR] winsound failed: {ws_exc}", flush=True)
-                            time.sleep(max(0.2, dur_ms / 1000.0))
-            finally:
-                self.last_audio_done_at = time.monotonic()
-                pool.shutdown(wait=False)
-                superseded = bool(gen and self._play_gen != gen)
-                if not bubble_released and not superseded and callable(on_audio_ready):
-                    try:
-                        on_audio_ready(0.0)
-                    except Exception:
-                        pass
-                self._seq += 1
-                done_ev_id = f"voice_done_{self._seq}_{int(time.time() * 1000)}"
-                self._send_udp(
-                    self.godot_addr,
-                    {
-                        "type": "tts_event",
-                        "event_type": "audio_playback_done",
-                        "turn_id": turn_id,
-                        "segment_id": max(0, total_segs - 1),
-                        "segment_count": total_segs,
-                    },
-                )
-                for addr in (self.live2d_addr, self.godot_addr):
-                    self._send_udp(
-                        addr,
-                        {
-                            "protocol": "eris.stage",
-                            "type": "audio_playback_done",
-                            "event_id": done_ev_id,
-                            "turn_id": turn_id,
-                            "seq": self._seq,
-                            "emotion": emotion,
-                        },
-                    )
+                        )
+        finally:
+            pool.shutdown(wait=False)

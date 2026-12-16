@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Eris · Interactive Stage</title>
+  <link rel="stylesheet" href="/stage.css" />
+</head>
+<body>
+  <div class="stage-shell" id="stageShell">
+    <header class="hud-bar">
+      <div class="hud-brand">
+        <span class="live-orb" id="liveOrb" title="Trạng thái kết nối SSE"></span>
+        <div class="hud-titles">
+          <h1 id="stageTitle">Eris Interactive Stage</h1>
+          <p id="stageSubtitle">Đang kết nối luồng trực quan hóa…</p>
+        </div>
+      </div>
+
+      <nav class="scene-pills" aria-label="Chuyển mô phỏng nhanh">
+        <button type="button" class="pill" data-scene="pendulum">Con lắc</button>
+        <button type="button" class="pill" data-scene="projectile">Ném xiên</button>
+        <button type="button" class="pill" data-scene="wave">Sóng</button>
+        <button type="button" class="pill" data-scene="function_plot">Đồ thị</button>
+      </nav>
+
+      <div class="hud-actions">
+        <button type="button" class="hud-btn" id="pauseBtn" title="Tạm dừng / Tiếp tục (Space)">⏸</button>
+        <button type="button" class="hud-btn" id="resetBtn" title="Đặt lại trạng thái">↺</button>
+        <button type="button" class="hud-btn" id="controlsToggle" title="Ẩn / Hiện bảng tham số">⚙</button>
+      </div>
+    </header>
+
+    <main class="viewport">
+      <canvas id="stageCanvas"></canvas>
+      <iframe id="sandboxFrame" class="sandbox-frame" sandbox="allow-scripts" hidden title="Eris Custom Simulation"></iframe>
+
+      <div class="telemetry-strip" id="telemetryStrip" aria-live="polite"></div>
+
+      <aside class="controls-drawer" id="controlsDrawer" aria-label="Tham số mô phỏng">
+        <div class="drawer-head">
+          <span>THAM SỐ</span>
+          <small id="sceneBadge">PENDULUM</small>
+        </div>
+        <div class="controls-list" id="controlsList"></div>
+      </aside>
+
+      <section class="socratic-hud" id="socraticHud" hidden aria-live="polite">
+        <div class="socratic-tag">ERIS VẤN ĐÁP</div>
+        <div class="socratic-body">
+          <p class="socratic-question" id="socraticQuestion"></p>
+          <div class="socratic-choices" id="socraticChoices"></div>
+          <div class="socratic-footer">
+            <button type="button" class="hint-btn" id="hintToggle" hidden>Xem gợi ý</button>
+            <span class="socratic-hint" id="socraticHint" hidden></span>
+            <span class="socratic-status" id="socraticStatus"></span>
+          </div>
+        </div>
+      </section>
+
+      <div class="standby-overlay" id="standbyOverlay" hidden>
+        <div class="standby-card">
+          <div class="standby-ring"></div>
+          <h2>Eris Stage đang nghỉ</h2>
+          <p>Bảng tương tác sẽ tự động sáng lên khi Eris minh họa Toán hoặc Vật lý.</p>
+          <button type="button" class="wake-btn" id="wakeBtn">Mở lại mô phỏng</button>
+        </div>
+      </div>
+    </main>
+  </div>
+  <script src="/stage.js" defer></script>
+</body>
+</html>
