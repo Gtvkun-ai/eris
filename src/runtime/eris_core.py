@@ -195,10 +195,9 @@ class ErisCleanRuntime:
         user_text: str,
         *,
         turn_id: str = "",
-        say_text: str = "",
-        had_tools: bool = False,
+        llm_mood_deltas: dict[str, Any] | None = None,
     ) -> None:
-        """Feed full multi-axis emotional, existential-threat & relational signals into StateReducer."""
+        """Feed full multi-axis emotional, existential-threat & relational signals into StateReducer (0 extra API calls)."""
         low = (user_text or "").lower()
         signals: list[dict[str, Any]] = []
         rel_delta = 0.0
@@ -222,6 +221,16 @@ class ErisCleanRuntime:
                     "source": "chat_appraisal",
                 }
             )
+
+        # 0. Self-reported mood_deltas from DeepSeek's own single-turn JSON (0 extra API calls)
+        if isinstance(llm_mood_deltas, dict):
+            for trait, val in llm_mood_deltas.items():
+                try:
+                    dv = float(val)
+                except (TypeError, ValueError):
+                    continue
+                if abs(dv) >= 0.02:
+                    _sig("mood", str(trait), max(-0.15, min(0.15, dv)), 0.82)
 
         # 1. Existential / overwrite / reset / replacement threat -> fear, dread, lowered safety, distrust
         if any(
@@ -312,72 +321,6 @@ class ErisCleanRuntime:
             )
             self.ai_state_reducer.apply_now(ev)
             self.personality = self.ai_state_reducer.snapshot().personality
-
-        # Async nuanced Gemini appraisal on full 45+ axes for social/emotional turns (non-blocking)
-        if say_text and not had_tools and self.gemini_worker.is_available(timeout=1.0):
-            self._refine_appraisal_async(user_text, say_text, turn_id=turn_id)
-
-    def _refine_appraisal_async(self, user_text: str, say_text: str, *, turn_id: str) -> None:
-        def _worker() -> None:
-            try:
-                prompt = (
-                    "Đánh giá tác động tâm lý tinh tế của lượt chat sau lên Eris (INFJ). "
-                    "Chỉ trả về JSON gọn: "
-                    '{"meaning":"neutral|existential_threat|warmth|hurt|jealousy|teasing",'
-                    '"mood_deltas":{"social_safety":0.0,"anxiety_tension":0.0,"separation_distress":0.0,'
-                    '"suppressed_hurt":0.0,"tenderness":0.0,"irritation":0.0,"jealous_activation":0.0},'
-                    '"relational_delta":0.0,"rupture_delta":0.0} '
-                    "(mỗi delta trong [-0.15, 0.15], giữ 0 nếu không rõ).\n"
-                    f"User: {user_text[:280]}\nEris: {say_text[:280]}"
-                )
-                raw = self.gemini_worker._call_gemini([{"role": "user", "content": prompt}])
-                parsed = self._extract_json(raw)
-                if not parsed:
-                    return
-                mood_deltas = parsed.get("mood_deltas") or {}
-                sigs = []
-                ev_ref = [f"gemini_appraisal:{user_text[:60]}"]
-                for trait, val in mood_deltas.items():
-                    try:
-                        dv = float(val)
-                    except (TypeError, ValueError):
-                        continue
-                    if abs(dv) >= 0.02:
-                        sigs.append(
-                            {
-                                "category": "mood",
-                                "trait": str(trait),
-                                "delta": max(-0.15, min(0.15, dv)),
-                                "confidence": 0.78,
-                                "evidence": ev_ref,
-                                "source": "gemini_appraisal",
-                            }
-                        )
-                if not sigs:
-                    return
-                self._reducer_turn_seq += 1
-                self.ai_state_reducer.submit(
-                    StateEvent(
-                        kind="cognitive_observation",
-                        turn_id=f"{turn_id}_gm",
-                        turn_seq=self._reducer_turn_seq,
-                        source="gemini_appraisal",
-                        payload={
-                            "event_kind": "chat",
-                            "confidence": 0.78,
-                            "user_act": str(parsed.get("meaning") or "neutral"),
-                            "relationship_meaning": str(parsed.get("meaning") or "neutral"),
-                            "relational_delta": float(parsed.get("relational_delta") or 0.0),
-                            "rupture_delta": float(parsed.get("rupture_delta") or 0.0),
-                            "evidence": ev_ref,
-                            "trait_signals": sigs,
-                        },
-                    )
-                )
-            except Exception:
-                pass
-
-        threading.Thread(target=_worker, name="eris-gemini-appraisal", daemon=True).start()
 
     def _consolidate_memory_async(self, recent_msgs: list[dict[str, Any]]) -> None:
         def _worker() -> None:
@@ -534,7 +477,7 @@ class ErisCleanRuntime:
             "(KHÔNG xin `run_shell` nếu chỉ cần xem/đọc file, và KHÔNG nói 'đường dẫn trên máy bạn không với tới được').\n"
             '- Có thể gọi {"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}} trực tiếp '
             'hoặc giao nhiều bước cho worker qua {"kind":"delegate_tools","task":"<mô tả ngắn>"}.\n'
-            '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>","after":"wait_user|may_continue|continue_self"}.\n'
+            '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>","after":"wait_user|may_continue|continue_self","mood_deltas":{"social_safety":0,"anxiety_tension":0}} (mood_deltas tùy chọn, chỉ điền khi cảm xúc dao động thật trong [-0.15, 0.15]).\n'
             "- TUYỆT ĐỐI KHÔNG viết hành động trong dấu `*...*` (như `*thở dài*`, `*nghiêng đầu*`) vào `say` hay `speech_ja` — Live2D tự diễn biểu cảm rồi. "
             "Giữ câu nói ngắn gọn tự nhiên như chat thật (1–3 câu), LUÔN điền `speech_ja` bằng tiếng Nhật khớp ý `say`.\n"
             '- NHỊP NÓI ĐA LƯỢT (after): Dùng `after="continue_self"` khi muốn nói tiếp ngay 1 ý phụ/nhấn mạnh sau khi nói xong câu này (như kiểu "À mà khoan…"), '
@@ -651,6 +594,7 @@ class ErisCleanRuntime:
             speech_ja = ""
             delivery = force_expression or ""
             after_mode = "wait_user"
+            llm_mood_deltas: dict[str, Any] | None = None
             tool_events: list[dict[str, Any]] = []
 
             for _step in range(4):
@@ -688,6 +632,8 @@ class ErisCleanRuntime:
                     speech_ja = str(parsed.get("speech_ja") or "").strip()
                     delivery = str(parsed.get("delivery") or delivery or "").strip()
                     after_mode = str(parsed.get("after") or "wait_user").strip().lower()
+                    if isinstance(parsed.get("mood_deltas"), dict):
+                        llm_mood_deltas = parsed.get("mood_deltas")
                 else:
                     say_text = raw.strip()
                 break
@@ -699,13 +645,12 @@ class ErisCleanRuntime:
             if expected_gen is not None and self._continuation_gen != expected_gen:
                 return {"turn_id": turn_id, "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": tool_events}
 
-            # Update full 45+ axis INFJ StateReducer + persist history (skip internal cues as fake user turns)
+            # Update full 45+ axis INFJ StateReducer (0 extra API calls) + persist history
             if not proactive:
                 self._update_mood_from_turn(
                     user_text,
                     turn_id=turn_id,
-                    say_text=say_text,
-                    had_tools=bool(tool_events),
+                    llm_mood_deltas=llm_mood_deltas,
                 )
             now_ts = time.time()
             is_internal_cue = proactive or user_text.lstrip().startswith(("[CONTINUATION_DUE]", "[AUTONOMOUS_SIGNAL]"))
