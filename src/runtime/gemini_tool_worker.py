@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
 """Gemini Docker Tool & Vision Worker (127.0.0.1:8000/v1/chat/completions).
 
-Offloads multi-step machine tool loops (files, search, MCP) and real screenshot
-vision (base64 PNG) to the local Gemini Web Docker so DeepSeek (5103) stays
-focused on Eris's INFJ voice/orchestration with tiny, safe payloads.
+Offloads multi-step machine tool loops (project_overview, batch read_file, search_files,
+MCP) and real screenshot vision (base64 PNG) to local Gemini Web Docker so DeepSeek (5103)
+stays focused on Eris's INFJ voice/orchestration with tiny, safe payloads.
+
+Important protocol note (verified live against 127.0.0.1:8000):
+- Gemini Web Docker hangs when given `role: "system"` messages, so `_call_gemini` always
+  flattens multi-turn / system instructions into a single `role: "user"` message.
 """
 from __future__ import annotations
 
@@ -25,7 +29,7 @@ class GeminiToolWorker:
         capability: Any,
         base_url: str | None = None,
         model: str | None = None,
-        timeout_sec: int = 22,
+        timeout_sec: int = 25,
         caller: Callable[[list[dict[str, Any]]], str] | None = None,
     ) -> None:
         self.capability = capability
@@ -57,28 +61,60 @@ class GeminiToolWorker:
         self._unhealthy_until = time.monotonic() + 12.0
         return False
 
-    def translate_to_japanese(self, text: str, *, timeout: float = 8.0) -> str:
+    @staticmethod
+    def _flatten_to_single_user_message(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Gemini Web Docker hangs on `role: system`; merge cleanly into 1 `user` message."""
+        if len(messages) == 1 and messages[0].get("role") == "user":
+            return messages
+        text_parts: list[str] = []
+        image_blocks: list[dict[str, Any]] = []
+        for msg in messages:
+            role = str(msg.get("role") or "user").upper()
+            content = msg.get("content")
+            if isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict):
+                        if item.get("type") == "text":
+                            text_parts.append(f"[{role}]\n{item.get('text', '')}")
+                        elif item.get("type") == "image_url":
+                            image_blocks.append(item)
+            else:
+                text_parts.append(f"[{role}]\n{str(content or '')}")
+        merged_text = "\n\n".join(p for p in text_parts if p.strip())
+        if image_blocks:
+            return [{"role": "user", "content": [{"type": "text", "text": merged_text}, *image_blocks]}]
+        return [{"role": "user", "content": merged_text}]
+
+    def _call_gemini(self, messages: list[dict[str, Any]]) -> str:
+        if self._caller is not None:
+            return self._caller(messages)
+        payload_msgs = self._flatten_to_single_user_message(messages)
+        resp = requests.post(
+            f"{self.base_url}/chat/completions",
+            headers={"Content-Type": "application/json"},
+            json={"model": self.model, "messages": payload_msgs, "stream": False},
+            timeout=self.timeout_sec,
+        )
+        resp.raise_for_status()
+        return str(resp.json()["choices"][0]["message"].get("content") or "").strip()
+
+    def translate_to_japanese(self, text: str, *, timeout: float = 10.0) -> str:
         """Fast fallback translation to natural Japanese when primary LLM omits speech_ja."""
         clean = (text or "").strip()
         if not clean or not self.is_available(timeout=1.5):
             return ""
         try:
-            messages = [
-                {
-                    "role": "system",
-                    "content": (
-                        "Translate the user's Vietnamese dialogue line into natural, concise spoken Japanese "
-                        "(casual-intimate female tone, no roleplay *actions*, no quotes, output ONLY the Japanese text)."
-                    ),
-                },
-                {"role": "user", "content": clean[:360]},
-            ]
+            prompt = (
+                "Translate the following Vietnamese dialogue line into natural, concise spoken Japanese "
+                "(casual-intimate female tone, no roleplay *actions*, no quotes, output ONLY the Japanese text):\n"
+                + clean[:360]
+            )
             if self._caller is not None:
-                return self._caller(messages).strip()
+                return self._caller([{"role": "user", "content": prompt}]).strip()
             resp = requests.post(
                 f"{self.base_url}/chat/completions",
                 headers={"Content-Type": "application/json"},
-                json={"model": self.model, "messages": messages, "stream": False},
+                json={"model": self.model, "messages": [{"role": "user", "content": prompt}], "stream": False},
                 timeout=timeout,
             )
             resp.raise_for_status()
@@ -87,23 +123,16 @@ class GeminiToolWorker:
         except Exception:
             return ""
 
-    def _call_gemini(self, messages: list[dict[str, Any]]) -> str:
-        if self._caller is not None:
-            return self._caller(messages)
-        resp = requests.post(
-            f"{self.base_url}/chat/completions",
-            headers={"Content-Type": "application/json"},
-            json={"model": self.model, "messages": messages, "stream": False},
-            timeout=self.timeout_sec,
-        )
-        resp.raise_for_status()
-        return str(resp.json()["choices"][0]["message"].get("content") or "").strip()
-
     @staticmethod
     def _extract_json(raw: str) -> dict[str, Any] | None:
         text = raw.strip()
         m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.S)
-        cand = m.group(1) if m else (text if text.startswith("{") and text.endswith("}") else "")
+        cand = m.group(1) if m else ""
+        if not cand:
+            start = text.find("{")
+            end = text.rfind("}")
+            if start != -1 and end > start:
+                cand = text[start : end + 1]
         if not cand:
             return None
         try:
@@ -120,22 +149,25 @@ class GeminiToolWorker:
         p = Path(m.group(1).strip())
         return p if p.is_file() else None
 
-    def run_task(self, task: str, *, max_steps: int = 4) -> dict[str, Any]:
+    def run_task(self, task: str, *, max_steps: int = 5) -> dict[str, Any]:
         if not self.is_available(timeout=2.0):
             return {
                 "status": "unavailable",
-                "facts": f"Gemini Docker ({self.base_url}) không phản hồi trong 2s — hãy dùng trực tiếp agent_tools (read_file/list_dir/search_files).",
+                "facts": f"Gemini Docker ({self.base_url}) không phản hồi trong 2s — hãy dùng trực tiếp agent_tools.",
                 "tool_events": [],
             }
         tools = self.capability.registry.list_tools()
         tool_catalog = "\n".join(f"- {t.name}: {t.description}" for t in tools)
         system_prompt = (
             "Bạn là Gemini Tool & Vision Worker nội bộ chạy TRỰC TIẾP trên máy Windows local của người dùng.\n"
-            "Nhiệm vụ: dùng các tool dưới đây để thu thập dữ kiện thật trên máy (ưu tiên list_dir, read_file, search_files cho đường dẫn C:\\...; "
-            "tránh gọi run_shell trừ khi thật sự cần) rồi trả về bản tóm tắt NGẮN GỌN, CHÍNH XÁC.\n"
+            "CHIẾN LƯỢC THÔNG MINH:\n"
+            "1. Nếu cần hiểu một thư mục/đồ án: BƯỚC 1 LUÔN gọi `project_overview` (1 phát thấy ngay cây 3 tầng, file mới sửa nhất, git log).\n"
+            "2. Bước tiếp theo có thể gọi NHIỀU tool cùng 1 lượt qua `tools` (vd đọc song song 2-3 file cốt lõi như README.md, package.json, index.html, hoặc file vừa sửa gần nhất).\n"
+            "3. Khi đã đủ dữ kiện thật, chốt ngay `done` bằng bản tóm tắt NGẮN GỌN, CHÍNH XÁC (3-5 câu tiếng Việt, chỉ nêu sự thật đã kiểm chứng, không đóng vai).\n"
             f"Danh sách tool:\n{tool_catalog}\n\n"
-            'Để gọi tool, chỉ trả về JSON: {"tool": "<tên_tool>", "args": {...}}\n'
-            'Khi đã đủ dữ kiện để báo cáo lại cho Eris, chỉ trả về JSON: {"done": true, "facts": "<tóm tắt ngắn gọn>"}'
+            'Gọi 1 tool: {"tool": "<tên_tool>", "args": {...}}\n'
+            'Hoặc gọi nhiều tool song song (tối đa 3): {"tools": [{"tool": "<tên>", "args": {...}}, ...]}\n'
+            'Khi xong: {"done": true, "facts": "<tóm tắt ngắn gọn>"}'
         )
 
         messages: list[dict[str, Any]] = [
@@ -162,39 +194,56 @@ class GeminiToolWorker:
                     "tool_events": tool_events,
                 }
 
-            if parsed and isinstance(parsed.get("tool"), str):
-                t_name = str(parsed["tool"]).strip()
-                t_args = dict(parsed.get("args") or {})
-                res = self.capability.invoke_for_root(
-                    arguments={"tool": t_name, "args": t_args},
-                    event=None,
-                    recent_history=(),
-                )
-                tool_events.append(dict(res))
-                messages.append({"role": "assistant", "content": raw})
+            batch: list[dict[str, Any]] = []
+            if parsed and isinstance(parsed.get("tools"), list):
+                batch = [item for item in parsed["tools"][:3] if isinstance(item, dict) and isinstance(item.get("tool"), str)]
+            elif parsed and isinstance(parsed.get("tool"), str):
+                batch = [{"tool": parsed["tool"], "args": parsed.get("args") or {}}]
 
-                out_text = str(res.get("output") or "")[:4000]
-                shot_path = self._extract_screenshot_path(out_text) if t_name == "capture_screen" else None
-                if shot_path is not None:
-                    b64 = base64.b64encode(shot_path.read_bytes()).decode("ascii")
+            if batch:
+                result_blocks: list[str] = []
+                image_blocks: list[dict[str, Any]] = []
+                for call in batch:
+                    t_name = str(call["tool"]).strip()
+                    t_args = dict(call.get("args") or {})
+                    res = self.capability.invoke_for_root(
+                        arguments={"tool": t_name, "args": t_args},
+                        event=None,
+                        recent_history=(),
+                    )
+                    tool_events.append(dict(res))
+                    out = str(res.get("output") or "")
+                    result_blocks.append(f"[{t_name}({json.dumps(t_args, ensure_ascii=False)})]\n{out[:2200]}")
+
+                    shot_path = self._extract_screenshot_path(out) if t_name == "capture_screen" else None
+                    if shot_path is not None:
+                        try:
+                            b64 = base64.b64encode(shot_path.read_bytes()).decode("ascii")
+                            image_blocks.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
+                        except Exception:
+                            pass
+
+                messages.append({"role": "assistant", "content": raw[:800]})
+                merged_res = "\n\n".join(result_blocks)
+                if image_blocks:
                     messages.append(
                         {
                             "role": "user",
                             "content": [
-                                {"type": "text", "text": f"[TOOL RESULT: {t_name}]\n{out_text}\nHãy mô tả ngắn gọn nội dung ảnh màn hình này."},
-                                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                                {"type": "text", "text": f"[TOOL RESULTS]\n{merged_res}\nHãy quan sát ảnh và tổng hợp."},
+                                *image_blocks,
                             ],
                         }
                     )
                 else:
-                    messages.append({"role": "user", "content": f"[TOOL RESULT: {t_name}]\n{out_text}"})
+                    messages.append({"role": "user", "content": f"[TOOL RESULTS]\n{merged_res}"})
                 continue
 
-            # Plain-text factual summary fallback
-            return {"status": "ok", "facts": raw.strip()[:2000], "tool_events": tool_events}
+            return {"status": "ok", "facts": raw.strip(), "tool_events": tool_events}
 
         return {
-            "status": "ok",
-            "facts": "Đã hoàn tất các bước kiểm tra công cụ.",
+            "status": "max_steps",
+            "facts": "Đã chạm giới hạn bước worker; dữ kiện thu được:\n"
+            + "\n".join(f"- {e.get('tool')}: {str(e.get('output', ''))[:300]}" for e in tool_events[-3:]),
             "tool_events": tool_events,
         }

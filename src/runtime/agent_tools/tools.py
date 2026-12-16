@@ -115,6 +115,72 @@ def register_builtin_tools(
         p = Path(path_str).expanduser()
         return p if p.is_absolute() else (root / p).resolve()
 
+    def tool_project_overview(path: str = ".") -> str:
+        """1-shot map of a project: 3-level tree, extension stats, 6 recently modified files, and 5 git commits."""
+        target = _resolve(path)
+        if not target.is_dir():
+            return f"Not a directory: {target}"
+        skip_dirs = {
+            ".git", ".venv", "__pycache__", "node_modules", ".godot", "exports",
+            "dist", "build", ".next", ".cache", ".pytest_cache", ".tmp_pytest",
+            "bin", "obj", "data_Eris_windows_x86_64",
+        }
+        ext_counts: dict[str, int] = {}
+        recent_files: list[tuple[float, str]] = []
+        tree_lines: list[str] = []
+        max_tree = 95
+
+        for dirpath, dirnames, filenames in os.walk(target):
+            rel_dir = Path(dirpath).relative_to(target)
+            depth = 0 if str(rel_dir) == "." else len(rel_dir.parts)
+            dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs and not d.startswith("."))
+            if depth >= 3:
+                dirnames[:] = []
+            if depth > 0 and len(tree_lines) < max_tree:
+                tree_lines.append(f"{'  ' * (depth - 1)}[DIR] {rel_dir.as_posix()}/")
+            for fn in sorted(filenames):
+                fp = Path(dirpath) / fn
+                ext = fp.suffix.lower() or "(no_ext)"
+                ext_counts[ext] = ext_counts.get(ext, 0) + 1
+                rel_p = fp.relative_to(target).as_posix()
+                try:
+                    recent_files.append((fp.stat().st_mtime, rel_p))
+                except OSError:
+                    pass
+                if depth <= 2 and len(tree_lines) < max_tree:
+                    tree_lines.append(f"{'  ' * depth}{rel_p}")
+
+        recent_files.sort(key=lambda x: x[0], reverse=True)
+        top_exts = ", ".join(f"{k}:{v}" for k, v in sorted(ext_counts.items(), key=lambda x: -x[1])[:8])
+        recent_str = "\n".join(
+            f"- {p} ({time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))})"
+            for mt, p in recent_files[:6]
+        )
+        git_log = ""
+        if (target / ".git").exists():
+            try:
+                g = subprocess.run(
+                    ["git", "log", "-5", "--oneline"],
+                    cwd=str(target),
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                if g.returncode == 0 and g.stdout.strip():
+                    git_log = g.stdout.strip()
+            except Exception:
+                pass
+
+        sections = [
+            f"Project Overview: {target} (total files scanned: {sum(ext_counts.values())})",
+            f"File types: {top_exts or 'none'}",
+            "Recently modified:\n" + (recent_str or "- none"),
+        ]
+        if git_log:
+            sections.append("Recent git commits:\n" + git_log)
+        sections.append("Tree (up to 3 levels):\n" + "\n".join(tree_lines[:max_tree]))
+        return "\n\n".join(sections)
+
     def tool_list_dir(path: str = ".") -> str:
         target = _resolve(path)
         if not target.is_dir():
@@ -233,6 +299,12 @@ def register_builtin_tools(
         body.send_expression(chosen, motion=motion)
         return f"Live2D expression set to '{chosen}' (motion='{motion}')."
 
+    registry.register(
+        name="project_overview",
+        description="Quét nhanh toàn cảnh một thư mục/đồ án trong 1 bước: cây 3 tầng (đã lọc rác), thống kê loại file, 6 file mới sửa nhất và 5 commit git gần nhất.",
+        parameters={"type": "object", "properties": {"path": {"type": "string", "default": "."}}},
+        handler=tool_project_overview,
+    )
     registry.register(
         name="list_dir",
         description="Liệt kê file và thư mục tại một đường dẫn trên máy.",

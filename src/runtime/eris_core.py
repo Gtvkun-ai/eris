@@ -655,11 +655,20 @@ class ErisCleanRuntime:
                     task_desc = str(parsed.get("task") or user_text).strip()
                     w_res = self.gemini_worker.run_task(task_desc)
                     tool_events.extend(w_res.get("tool_events") or [])
+                    facts = str(w_res.get("facts") or "").strip()
+                    if w_res.get("status") == "ok" and len(facts) >= 25 and tool_events:
+                        try:
+                            mem_line = facts[:360]
+                            existing = self.memory.search(mem_line[:60], limit=2)
+                            if not any(mem_line[:50] in str(r.get("content", "")) for r in existing):
+                                self.memory.save(mem_line, kind="project_knowledge", tags="worker")
+                        except Exception:
+                            pass
                     messages.append({"role": "assistant", "content": raw})
                     messages.append(
                         {
                             "role": "user",
-                            "content": f"[GEMINI WORKER FACTS ({w_res.get('status')})]\n{w_res.get('facts', '')[:3000]}",
+                            "content": f"[GEMINI WORKER FACTS ({w_res.get('status')})]\n{facts[:3000]}",
                         }
                     )
                     continue

@@ -338,3 +338,62 @@ def test_semantic_inner_open_loops_and_afk_welcome_back(tmp_path: Path) -> None:
     assert wb is not None and "portfolio" in wb["say"]
     assert seen_cues and "gtvk-u01" in seen_cues[0]
     rt.agent_tools_capability.close()
+
+
+def test_project_overview_batch_tools_and_auto_project_memory(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("# Demo Project\nPixel art engine.\n", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("print('hello')\n", encoding="utf-8")
+
+    # Verify _flatten_to_single_user_message never emits role=system
+    from runtime.gemini_tool_worker import GeminiToolWorker
+
+    flat = GeminiToolWorker._flatten_to_single_user_message(
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}]
+    )
+    assert len(flat) == 1 and flat[0]["role"] == "user"
+
+    gm_step = {"n": 0}
+
+    def fake_gemini(msgs):
+        gm_step["n"] += 1
+        if gm_step["n"] == 1:
+            return json.dumps({"tool": "project_overview", "args": {"path": str(tmp_path)}})
+        if gm_step["n"] == 2:
+            return json.dumps(
+                {
+                    "tools": [
+                        {"tool": "read_file", "args": {"path": str(tmp_path / "README.md")}},
+                        {"tool": "read_file", "args": {"path": str(tmp_path / "src" / "main.py")}},
+                    ]
+                }
+            )
+        return json.dumps(
+            {
+                "done": True,
+                "facts": "Đồ án Demo Project là một pixel art engine viết bằng Python (src/main.py).",
+            }
+        )
+
+    ds_step = {"n": 0}
+
+    def fake_ds(msgs):
+        ds_step["n"] += 1
+        if ds_step["n"] == 1:
+            return json.dumps({"kind": "delegate_tools", "task": f"Xem đồ án {tmp_path}"})
+        return json.dumps({"kind": "move", "say": "Xem xong rồi, là pixel art engine đó.", "delivery": "curious"})
+
+    rt = ErisCleanRuntime(
+        workspace_root=tmp_path,
+        godot_port=0,
+        live2d_port=0,
+        enable_tts=False,
+        enable_ui_confirm=False,
+        llm_caller=fake_ds,
+    )
+    rt.gemini_worker._caller = fake_gemini
+    res = rt.process_chat_turn(f"Xem đồ án {tmp_path}")
+    assert len(res["tool_events"]) == 3
+    saved = rt.memory.search("pixel art engine", limit=3)
+    assert any(r["kind"] == "project_knowledge" for r in saved)
+    rt.agent_tools_capability.close()
