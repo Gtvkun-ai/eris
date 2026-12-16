@@ -128,7 +128,7 @@ def register_builtin_tools(
         ext_counts: dict[str, int] = {}
         recent_files: list[tuple[float, str]] = []
         tree_lines: list[str] = []
-        max_tree = 95
+        max_tree = 125
 
         for dirpath, dirnames, filenames in os.walk(target):
             rel_dir = Path(dirpath).relative_to(target)
@@ -147,7 +147,9 @@ def register_builtin_tools(
                     recent_files.append((fp.stat().st_mtime, rel_p))
                 except OSError:
                     pass
-                if depth <= 2 and len(tree_lines) < max_tree:
+                if depth <= 3 and len(tree_lines) < max_tree and ext in {
+                    ".py", ".cs", ".js", ".ts", ".tsx", ".html", ".css", ".md", ".json", ".tscn", ".toml", ".bat",
+                }:
                     tree_lines.append(f"{'  ' * depth}{rel_p}")
 
         recent_files.sort(key=lambda x: x[0], reverse=True)

@@ -166,8 +166,8 @@ class GeminiToolWorker:
             "3. Khi đã đủ dữ kiện thật, chốt ngay `done` bằng bản tóm tắt NGẮN GỌN, CHÍNH XÁC (3-5 câu tiếng Việt, chỉ nêu sự thật đã kiểm chứng, không đóng vai).\n"
             f"Danh sách tool:\n{tool_catalog}\n\n"
             'Gọi 1 tool: {"tool": "<tên_tool>", "args": {...}}\n'
-            'Hoặc gọi nhiều tool song song (tối đa 3): {"tools": [{"tool": "<tên>", "args": {...}}, ...]}\n'
-            'Khi xong: {"done": true, "facts": "<tóm tắt ngắn gọn>"}'
+            'Hoặc gọi nhiều tool song song (tối đa 4): {"tools": [{"tool": "<tên>", "args": {...}}, ...]}\n'
+            'Khi xong: {"done": true, "facts": "<tóm tắt ngắn gọn, chính xác, nêu rõ tên file cốt lõi>"}'
         )
 
         messages: list[dict[str, Any]] = [
@@ -176,7 +176,8 @@ class GeminiToolWorker:
         ]
         tool_events: list[dict[str, Any]] = []
 
-        for _step in range(max(1, max_steps)):
+        steps = max(1, int(max_steps))
+        for step_idx in range(steps):
             try:
                 raw = self._call_gemini(messages)
             except Exception as exc:
@@ -196,7 +197,7 @@ class GeminiToolWorker:
 
             batch: list[dict[str, Any]] = []
             if parsed and isinstance(parsed.get("tools"), list):
-                batch = [item for item in parsed["tools"][:3] if isinstance(item, dict) and isinstance(item.get("tool"), str)]
+                batch = [item for item in parsed["tools"][:4] if isinstance(item, dict) and isinstance(item.get("tool"), str)]
             elif parsed and isinstance(parsed.get("tool"), str):
                 batch = [{"tool": parsed["tool"], "args": parsed.get("args") or {}}]
 
@@ -213,7 +214,8 @@ class GeminiToolWorker:
                     )
                     tool_events.append(dict(res))
                     out = str(res.get("output") or "")
-                    result_blocks.append(f"[{t_name}({json.dumps(t_args, ensure_ascii=False)})]\n{out[:2200]}")
+                    cap_len = 4600 if t_name == "project_overview" else 2600
+                    result_blocks.append(f"[{t_name}({json.dumps(t_args, ensure_ascii=False)})]\n{out[:cap_len]}")
 
                     shot_path = self._extract_screenshot_path(out) if t_name == "capture_screen" else None
                     if shot_path is not None:
@@ -223,23 +225,40 @@ class GeminiToolWorker:
                         except Exception:
                             pass
 
-                messages.append({"role": "assistant", "content": raw[:800]})
+                messages.append({"role": "assistant", "content": raw[:700]})
                 merged_res = "\n\n".join(result_blocks)
+                remaining = steps - (step_idx + 1)
+                budget_hint = (
+                    f"\n[NGÂN SÁCH BƯỚC: còn {remaining} bước — hãy tổng hợp sớm nếu đã đủ dữ kiện]"
+                    if remaining > 0
+                    else "\n[HẾT NGÂN SÁCH TOOL — BẮT BUỘC tổng hợp ngay toàn bộ dữ kiện đã đọc thành {\"done\": true, \"facts\": \"...\"}, KHÔNG gọi thêm tool]"
+                )
                 if image_blocks:
                     messages.append(
                         {
                             "role": "user",
                             "content": [
-                                {"type": "text", "text": f"[TOOL RESULTS]\n{merged_res}\nHãy quan sát ảnh và tổng hợp."},
+                                {"type": "text", "text": f"[TOOL RESULTS]\n{merged_res}{budget_hint}"},
                                 *image_blocks,
                             ],
                         }
                     )
                 else:
-                    messages.append({"role": "user", "content": f"[TOOL RESULTS]\n{merged_res}"})
+                    messages.append({"role": "user", "content": f"[TOOL RESULTS]\n{merged_res}{budget_hint}"})
                 continue
 
             return {"status": "ok", "facts": raw.strip(), "tool_events": tool_events}
+
+        # Guaranteed final synthesis turn if the last step still ran tools
+        try:
+            final_raw = self._call_gemini(messages)
+            final_parsed = self._extract_json(final_raw)
+            if final_parsed and final_parsed.get("facts"):
+                return {"status": "ok", "facts": str(final_parsed["facts"]).strip(), "tool_events": tool_events}
+            if final_raw.strip():
+                return {"status": "ok", "facts": final_raw.strip(), "tool_events": tool_events}
+        except Exception:
+            pass
 
         return {
             "status": "max_steps",
