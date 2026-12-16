@@ -102,10 +102,13 @@ class ErisCleanRuntime:
         self.ai_state_reducer = StateReducer(persist=_persist_state)
         self._expression_bridge = IdentityExpressionBridge()
         self.memory = ErisMemory(self.home / "memory_clean")
+        autopilot_env = (os.getenv("ERIS_TOOL_AUTOPILOT", "1") or "1").strip().lower()
+        autopilot_on = bool(enable_ui_confirm) and autopilot_env not in {"0", "false", "no", "off"}
         self.agent_tools_capability = AgentToolsCapability(
             workspace_root=self.root,
             enable_mcp=True,
             enable_ui_confirm=enable_ui_confirm,
+            autopilot=autopilot_on,
             godot_host=godot_host,
             godot_port=godot_port,
         )

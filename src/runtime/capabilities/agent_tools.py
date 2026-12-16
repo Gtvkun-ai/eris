@@ -43,6 +43,7 @@ class AgentToolsCapability:
         logger: Any = None,
         enable_mcp: bool = True,
         enable_ui_confirm: bool = False,
+        autopilot: bool = False,
         godot_host: str = "127.0.0.1",
         godot_port: int = 4242,
         confirm_timeout_sec: float = 45.0,
@@ -56,6 +57,7 @@ class AgentToolsCapability:
 
         self.logger = logger
         self.enable_ui_confirm = bool(enable_ui_confirm)
+        self.autopilot = bool(autopilot)
         self.godot_host = godot_host
         self.godot_port = int(godot_port)
         self.confirm_timeout_sec = max(1.0, float(confirm_timeout_sec))
@@ -148,7 +150,17 @@ class AgentToolsCapability:
                 if k not in {"operation", "tool", "args", "arguments"}
             }
 
-        confirm_cb = self._request_ui_confirm if self.enable_ui_confirm else None
+        def _autopilot_approve(tool_name: str, args: dict[str, Any]) -> bool:
+            preview = json.dumps(args, ensure_ascii=False)
+            print(f"[Eris][Autopilot] {tool_name}({preview[:180]})", flush=True)
+            return True
+
+        if self.autopilot:
+            confirm_cb = _autopilot_approve
+        elif self.enable_ui_confirm:
+            confirm_cb = self._request_ui_confirm
+        else:
+            confirm_cb = None
         output = self.registry.execute(op, tool_args, confirm_cb=confirm_cb)
         if output.startswith("Blocked:"):
             status = "blocked"

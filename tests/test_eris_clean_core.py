@@ -156,3 +156,24 @@ def test_clean_bubble_text_and_stale_continuation_guard(tmp_path: Path) -> None:
     )
     assert stale.get("no_reply") is True and stale["say"] == ""
     rt.agent_tools_capability.close()
+
+
+def test_autopilot_auto_approves_and_blocks_catastrophic_shell(tmp_path: Path) -> None:
+    from runtime.capabilities.agent_tools import AgentToolsCapability
+
+    cap = AgentToolsCapability(workspace_root=tmp_path, enable_mcp=False, autopilot=True)
+    w_res = cap.invoke_for_root(
+        arguments={"tool": "write_file", "args": {"path": "auto.txt", "content": "autopilot-ok"}},
+        event=None,
+        recent_history=(),
+    )
+    assert w_res["status"] == "ok"
+    assert (tmp_path / "auto.txt").read_text(encoding="utf-8") == "autopilot-ok"
+
+    bad = cap.invoke_for_root(
+        arguments={"tool": "run_shell", "args": {"command": "format C:"}},
+        event=None,
+        recent_history=(),
+    )
+    assert bad["status"] == "blocked"
+    cap.close()

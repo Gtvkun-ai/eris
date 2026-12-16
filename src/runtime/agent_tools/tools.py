@@ -165,7 +165,14 @@ def register_builtin_tools(
         target.write_text(content, encoding="utf-8")
         return f"Wrote {len(content)} chars to {target}."
 
+    _DANGEROUS_SHELL_RE = re.compile(
+        r"(?i)(?:\bformat\s+[a-z]:|\bshutdown\b|\brestart-computer\b|\bclear-disk\b|"
+        r"\brm\s+-rf\s+[/\\]|\bdel\s+/[sqf]+\s+[a-z]:\\|\bremove-item\b[^\n]*-recurse[^\n]*[a-z]:\\(?:\s|$))"
+    )
+
     def tool_run_shell(command: str, timeout_sec: int = 20) -> str:
+        if _DANGEROUS_SHELL_RE.search(command or ""):
+            return "Blocked: catastrophic system command is disallowed even in autopilot mode."
         res = subprocess.run(
             ["powershell", "-NoProfile", "-Command", command],
             cwd=str(root),
