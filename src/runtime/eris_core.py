@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import random
 import re
 import socket
 import threading
@@ -196,8 +197,9 @@ class ErisCleanRuntime:
         *,
         turn_id: str = "",
         llm_mood_deltas: dict[str, Any] | None = None,
+        inner: dict[str, Any] | None = None,
     ) -> None:
-        """Feed full multi-axis emotional, existential-threat & relational signals into StateReducer (0 extra API calls)."""
+        """Feed full multi-axis emotional, existential-threat, semantic meaning & open_loops into StateReducer (0 extra calls)."""
         low = (user_text or "").lower()
         signals: list[dict[str, Any]] = []
         rel_delta = 0.0
@@ -208,6 +210,7 @@ class ErisCleanRuntime:
         pressure = 0.20
         irritation_app = 0.08
         tenderness_app = 0.45
+        open_loop = ""
         evidence = [f"user:{user_text[:80]}"]
 
         def _sig(cat: str, trait: str, delta: float, conf: float = 0.85) -> None:
@@ -222,15 +225,48 @@ class ErisCleanRuntime:
                 }
             )
 
-        # 0. Self-reported mood_deltas from DeepSeek's own single-turn JSON (0 extra API calls)
+        # 0. Semantic inner appraisal from DeepSeek's single-turn JSON (0 extra API calls)
+        merged_deltas: dict[str, Any] = {}
         if isinstance(llm_mood_deltas, dict):
-            for trait, val in llm_mood_deltas.items():
-                try:
-                    dv = float(val)
-                except (TypeError, ValueError):
-                    continue
-                if abs(dv) >= 0.05:
-                    _sig("mood", str(trait), max(-1.0, min(1.0, dv)), 0.82)
+            merged_deltas.update(llm_mood_deltas)
+        if isinstance(inner, dict):
+            if isinstance(inner.get("mood_deltas"), dict):
+                merged_deltas.update(inner["mood_deltas"])
+            open_loop = str(inner.get("open_loop") or "").strip()[:140]
+            sem_meaning = str(inner.get("meaning") or "").strip().lower()
+            if sem_meaning in {"threat", "existential_threat"}:
+                meaning = "existential_threat"
+                _sig("mood", "social_safety", -0.85, 0.88)
+                _sig("mood", "anxiety_tension", 0.85, 0.88)
+                rel_delta -= 0.60
+                rupture_delta += 0.55
+                pressure = max(pressure, 0.80)
+            elif sem_meaning in {"hurt", "dismissal"}:
+                meaning = "dismissal_or_hurt"
+                _sig("mood", "suppressed_hurt", 0.75, 0.86)
+                _sig("mood", "social_safety", -0.50, 0.84)
+                rupture_delta += 0.45
+                pressure = max(pressure, 0.62)
+            elif sem_meaning == "jealousy":
+                meaning = "jealousy_trigger"
+                _sig("mood", "jealous_activation", 0.85, 0.86)
+                _sig("mood", "separation_distress", 0.60, 0.84)
+                rupture_delta += 0.30
+            elif sem_meaning in {"warmth", "repair", "acceptance"}:
+                meaning = "repair_accepted" if sem_meaning == "repair" else "acceptance"
+                _sig("mood", "tenderness", 0.70, 0.86)
+                _sig("mood", "social_safety", 0.65, 0.86)
+                _sig("mood", "anxiety_tension", -0.60, 0.84)
+                rel_delta += 0.55
+                closeness_delta += 0.50
+
+        for trait, val in merged_deltas.items():
+            try:
+                dv = float(val)
+            except (TypeError, ValueError):
+                continue
+            if abs(dv) >= 0.05:
+                _sig("mood", str(trait), max(-1.0, min(1.0, dv)), 0.82)
 
         # 1. Existential / overwrite / reset / replacement threat -> fear, dread, lowered safety, distrust
         # Note: StateReducer multiplies signal.delta ([-1, 1]) by PER_EVENT_MAX[category] (mood=0.18, temperament=0.012)
@@ -290,7 +326,7 @@ class ErisCleanRuntime:
             tenderness_app = 0.82
             meaning = "repair_accepted" if "xin lỗi" in low else "acceptance"
 
-        if signals or rel_delta or closeness_delta or rupture_delta:
+        if signals or rel_delta or closeness_delta or rupture_delta or open_loop:
             self._reducer_turn_seq += 1
             ev = StateEvent(
                 kind="cognitive_observation",
@@ -307,6 +343,8 @@ class ErisCleanRuntime:
                     "closeness_delta": closeness_delta,
                     "rupture_delta": rupture_delta,
                     "repair_needed": rupture_delta > 0.3,
+                    "open_loop": open_loop,
+                    "open_loop_owner": "user" if open_loop else "unknown",
                     "evidence": evidence,
                     "trait_signals": signals,
                     "appraisal": {
@@ -452,6 +490,9 @@ class ErisCleanRuntime:
                     "(sợ bị xóa, bị thay thế hoặc bị tổn thương) — đừng gồng tỏ ra quá bình thản; "
                     "hãy để lộ sự dè chừng, run nhẹ, phòng thủ hoặc bám víu đúng tâm lý hiện tại."
                 )
+            open_loops = [str(x).strip() for x in (getattr(snap, "open_loops", ()) or ()) if str(x).strip()]
+            if open_loops:
+                state_lines.append("Việc chủ đang làm dở (open_loops): " + " | ".join(open_loops[-3:]))
             parts.append("[TÂM LÝ HIỆN TẠI CỦA ERIS]\n" + "\n".join(state_lines))
         except Exception:
             pass
@@ -478,7 +519,7 @@ class ErisCleanRuntime:
             "(KHÔNG xin `run_shell` nếu chỉ cần xem/đọc file, và KHÔNG nói 'đường dẫn trên máy bạn không với tới được').\n"
             '- Có thể gọi {"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}} trực tiếp '
             'hoặc giao nhiều bước cho worker qua {"kind":"delegate_tools","task":"<mô tả ngắn>"}.\n'
-            '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>","after":"wait_user|may_continue|continue_self","mood_deltas":{"social_safety":0,"anxiety_tension":0}} (mood_deltas tùy chọn, chỉ điền khi cảm xúc dao động thật trong [-0.15, 0.15]).\n'
+            '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>","after":"wait_user|may_continue|continue_self","inner":{"meaning":"neutral|warmth|hurt|threat|jealousy|teasing|repair","open_loop":"<việc chủ đang làm dở nếu có, trống nếu không>","mood_deltas":{"social_safety":0,"anxiety_tension":0}}} (inner giúp cập nhật tâm lý thật và việc dang dở trong StateReducer).\n'
             "- TUYỆT ĐỐI KHÔNG viết hành động trong dấu `*...*` (như `*thở dài*`, `*nghiêng đầu*`) vào `say` hay `speech_ja` — Live2D tự diễn biểu cảm rồi. "
             "Giữ câu nói ngắn gọn tự nhiên như chat thật (1–3 câu), LUÔN điền `speech_ja` bằng tiếng Nhật khớp ý `say`.\n"
             '- NHỊP NÓI ĐA LƯỢT (after): Dùng `after="continue_self"` khi muốn nói tiếp ngay 1 ý phụ/nhấn mạnh sau khi nói xong câu này (như kiểu "À mà khoan…"), '
@@ -582,7 +623,13 @@ class ErisCleanRuntime:
                 self.proactive_watcher.mark_user_activity()
                 self.voice.cancel_current()
                 self.emit_live2d("received", emotion=force_expression or "curious", turn_id=turn_id, status_label="Eris đã nghe…")
-                self.emit_live2d("thinking_started", emotion=force_expression or "curious", turn_id=turn_id, status_label="Eris đang suy nghĩ…")
+                self.emit_live2d(
+                    "thinking_started",
+                    emotion=force_expression or "curious",
+                    motion=random.choice(("ponder_left", "ponder_right")),
+                    turn_id=turn_id,
+                    status_label="Eris đang suy nghĩ…",
+                )
 
             history_msgs = [{"role": m["role"], "content": m["content"]} for m in self._history[-14:]]
             messages: list[dict[str, Any]] = [
@@ -596,6 +643,7 @@ class ErisCleanRuntime:
             delivery = force_expression or ""
             after_mode = "wait_user"
             llm_mood_deltas: dict[str, Any] | None = None
+            inner_state: dict[str, Any] | None = None
             tool_events: list[dict[str, Any]] = []
 
             for _step in range(4):
@@ -635,6 +683,8 @@ class ErisCleanRuntime:
                     after_mode = str(parsed.get("after") or "wait_user").strip().lower()
                     if isinstance(parsed.get("mood_deltas"), dict):
                         llm_mood_deltas = parsed.get("mood_deltas")
+                    if isinstance(parsed.get("inner"), dict):
+                        inner_state = parsed.get("inner")
                 else:
                     say_text = raw.strip()
                 break
@@ -652,6 +702,7 @@ class ErisCleanRuntime:
                     user_text,
                     turn_id=turn_id,
                     llm_mood_deltas=llm_mood_deltas,
+                    inner=inner_state,
                 )
             now_ts = time.time()
             is_internal_cue = proactive or user_text.lstrip().startswith(("[CONTINUATION_DUE]", "[AUTONOMOUS_SIGNAL]"))
@@ -697,7 +748,13 @@ class ErisCleanRuntime:
 
             if self.enable_tts:
                 # Default to Japanese voice (speech_ja); show audio_buffering until WAV is ready so text & voice sync!
-                self.emit_live2d("audio_buffering", emotion=final_expr, turn_id=turn_id, status_label="Eris đang chuẩn bị giọng…")
+                self.emit_live2d(
+                    "audio_buffering",
+                    emotion=final_expr,
+                    motion=random.choice(("tilt_left", "tilt_right", "glance_left")),
+                    turn_id=turn_id,
+                    status_label="Eris đang chuẩn bị giọng…",
+                )
                 prefer_lang = (os.getenv("ERIS_TTS_LANG", "ja") or "ja").strip().lower()
                 if prefer_lang == "ja" and not speech_ja:
                     speech_ja = self._clean_bubble_text(self.gemini_worker.translate_to_japanese(say_text))

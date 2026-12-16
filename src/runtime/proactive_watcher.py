@@ -12,12 +12,30 @@ Combines 3 organic pillars while staying lightweight & Whale2API-safe:
 from __future__ import annotations
 
 import base64
+import ctypes
 import datetime
 import os
 import random
 import threading
 import time
 from typing import Any
+
+
+def _os_idle_seconds() -> float:
+    """Return real Windows keyboard/mouse idle seconds via GetLastInputInfo (0 deps)."""
+    try:
+        class _LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+
+        lii = _LASTINPUTINFO()
+        lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
+            return 0.0
+        tick = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
+        elapsed_ms = (tick - lii.dwTime) & 0xFFFFFFFF
+        return max(0.0, elapsed_ms / 1000.0)
+    except Exception:
+        return 0.0
 
 
 _DEEP_FOCUS_HINTS = (
@@ -82,6 +100,9 @@ class ProactiveWatcher:
         self.last_nonverbal_at = 0.0
         self._last_window_title = ""
         self._last_focus_mode = "normal"
+        self._was_afk = False
+        self._afk_peak_sec = 0.0
+        self.afk_threshold_sec = float(os.getenv("ERIS_AFK_WELCOME_SEC", "600") or 600.0)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -102,6 +123,9 @@ class ProactiveWatcher:
         from runtime.agent_tools.tools import _active_window_title
 
         return _active_window_title()
+
+    def _get_os_idle_seconds(self) -> float:
+        return _os_idle_seconds()
 
     def _select_inner_drive(self) -> tuple[str, str, str, str]:
         """Return (drive_name, prompt_guidance, subtle_expr, subtle_motion) from live StateReducer."""
@@ -226,6 +250,18 @@ class ProactiveWatcher:
 
         drive_name, drive_guide, subtle_expr, subtle_motion = self._select_inner_drive()
 
+        # Real Windows AFK -> Welcome Back detection
+        os_idle = self._get_os_idle_seconds()
+        if os_idle >= self.afk_threshold_sec:
+            self._was_afk = True
+            self._afk_peak_sec = max(self._afk_peak_sec, os_idle)
+            return None
+        welcome_back = self._was_afk and os_idle < 30.0
+        afk_mins = int(round(self._afk_peak_sec / 60.0)) if welcome_back else 0
+        if welcome_back:
+            self._was_afk = False
+            self._afk_peak_sec = 0.0
+
         # Subtle non-verbal glance when the user visibly switches windows (0 API calls!)
         if window_changed:
             self._last_window_title = title
@@ -240,20 +276,35 @@ class ProactiveWatcher:
             effective_idle *= 0.75
 
         silence = ts - self.last_user_activity_at
-        if not (silence >= effective_idle or (break_switch and silence >= min(45.0, effective_idle))):
-            return None
-        if self.last_proactive_at > 0.0 and (ts - self.last_proactive_at) < self.cooldown_sec:
-            return None
+        if not welcome_back:
+            if not (silence >= effective_idle or (break_switch and silence >= min(45.0, effective_idle))):
+                return None
+            if self.last_proactive_at > 0.0 and (ts - self.last_proactive_at) < self.cooldown_sec:
+                return None
 
         self.last_proactive_at = ts
         screen_ctx = self._capture_screen_context()
-        trigger_note = (
-            "Chủ vừa tạm rời cửa sổ làm việc sang giải trí."
-            if break_switch
-            else f"Chủ im lặng khoảng {int(silence)}s (chế độ: {focus_mode})."
-        )
+        open_loops: list[str] = []
+        try:
+            snap = self.runtime.ai_state_reducer.snapshot()
+            open_loops = [str(x).strip() for x in (getattr(snap, "open_loops", ()) or ()) if str(x).strip()]
+        except Exception:
+            open_loops = []
+
+        if welcome_back:
+            trigger_note = f"Chủ vừa rời máy khoảng {max(1, afk_mins)} phút rồi mới quay lại đụng chuột/phím — hãy đón nhẹ một câu tự nhiên."
+            signal_tag = "welcome_back"
+        elif break_switch:
+            trigger_note = "Chủ vừa tạm rời cửa sổ làm việc sang giải trí."
+            signal_tag = drive_name
+        else:
+            trigger_note = f"Chủ im lặng khoảng {int(silence)}s (chế độ: {focus_mode})."
+            signal_tag = drive_name
+
+        loop_note = f"[VIỆC CHỦ ĐANG LÀM DỞ] {' | '.join(open_loops[-2:])}. " if open_loops else ""
         cue = (
-            f"[AUTONOMOUS_SIGNAL:{drive_name}] {trigger_note} {drive_guide} "
+            f"[AUTONOMOUS_SIGNAL:{signal_tag}] {trigger_note} {drive_guide} "
+            + loop_note
             + (f"[THỊ GIÁC MÀN HÌNH] {screen_ctx}. " if screen_ctx else "")
             + "Nếu có điều thật sự tự nhiên để nói (5–18 từ, đúng tâm trạng hiện tại), trả lời bằng kind=move; "
             "nếu thấy chủ đang bận hoặc không cần nói thì trả {\"kind\":\"no_reply\"}."

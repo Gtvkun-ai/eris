@@ -284,7 +284,57 @@ def test_proactive_inner_drive_and_nonverbal_presence(tmp_path: Path) -> None:
 
     # Even on no_reply, Eris emits subtle non-verbal studio_cue presence!
     emitted.clear()
+    rt.proactive_watcher._get_os_idle_seconds = lambda: 5.0  # type: ignore[method-assign]
     res = rt.proactive_watcher.tick_once(now=rt.proactive_watcher.last_user_activity_at + 20.0)
     assert res is not None and res.get("no_reply") is True
     assert any(ev == "studio_cue" and m == "look_down_soft" for ev, _, m in emitted)
+    rt.agent_tools_capability.close()
+
+
+def test_semantic_inner_open_loops_and_afk_welcome_back(tmp_path: Path) -> None:
+    seen_cues: list[str] = []
+
+    def fake_llm(msgs):
+        last = str(msgs[-1]["content"])
+        if "AUTONOMOUS_SIGNAL:welcome_back" in last:
+            seen_cues.append(last)
+            return '{"kind":"move","say":"Về rồi à, nãy bảo sửa portfolio xong chưa?","delivery":"warm"}'
+        return json.dumps(
+            {
+                "kind": "move",
+                "say": "Ừ, cứ từ từ làm đi.",
+                "delivery": "calm",
+                "inner": {
+                    "meaning": "hurt",
+                    "open_loop": "Sửa trang portfolio gtvk-u01",
+                    "mood_deltas": {"suppressed_hurt": 0.4},
+                },
+            }
+        )
+
+    rt = ErisCleanRuntime(
+        workspace_root=tmp_path,
+        godot_port=0,
+        live2d_port=0,
+        enable_tts=False,
+        enable_ui_confirm=False,
+        llm_caller=fake_llm,
+    )
+    rt.process_chat_turn("Thôi kệ tôi đi, tý nữa tôi tự sửa portfolio")
+    snap = rt.ai_state_reducer.snapshot()
+    assert any("gtvk-u01" in loop for loop in snap.open_loops)
+    assert snap.personality.mood["suppressed_hurt"] > 0.10
+
+    # Simulate user AFK 15 mins -> then returning to mouse/keyboard
+    rt.proactive_watcher.enabled = True
+    rt.proactive_watcher.afk_threshold_sec = 600.0
+    rt.proactive_watcher._active_window_title = lambda: "Notepad"  # type: ignore[method-assign]
+    rt.proactive_watcher._capture_screen_context = lambda: "Notepad"  # type: ignore[method-assign]
+    rt.proactive_watcher._get_os_idle_seconds = lambda: 900.0  # type: ignore[method-assign]
+    assert rt.proactive_watcher.tick_once(now=rt.proactive_watcher.last_user_activity_at + 5.0) is None
+
+    rt.proactive_watcher._get_os_idle_seconds = lambda: 2.0  # type: ignore[method-assign]
+    wb = rt.proactive_watcher.tick_once(now=rt.proactive_watcher.last_user_activity_at + 6.0)
+    assert wb is not None and "portfolio" in wb["say"]
+    assert seen_cues and "gtvk-u01" in seen_cues[0]
     rt.agent_tools_capability.close()
