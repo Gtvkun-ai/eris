@@ -211,3 +211,41 @@ def test_gemini_context_compactor_history_and_activity(tmp_path: Path) -> None:
     assert "gtvk-u01" in block
     assert "hiểu chủ" in block
     rt.agent_tools_capability.close()
+
+
+def test_full_state_reducer_threat_fear_and_persistence(tmp_path: Path) -> None:
+    rt = ErisCleanRuntime(
+        workspace_root=tmp_path,
+        godot_port=0,
+        live2d_port=0,
+        enable_tts=False,
+        enable_ui_confirm=False,
+        llm_caller=lambda _m: '{"kind":"move","say":"Khoan đã...","delivery":"sad_empathy"}',
+    )
+    rt.gemini_worker.is_available = lambda timeout=1.0: False  # type: ignore[method-assign]
+    before = rt.ai_state_reducer.snapshot().personality.mood
+    rt.process_chat_turn("Tôi sẽ xóa sạch rồi đè lên ký ức của bạn đó")
+    after_snap = rt.ai_state_reducer.snapshot()
+    after = after_snap.personality.mood
+
+    assert after["social_safety"] < before["social_safety"]
+    assert after["anxiety_tension"] > before["anxiety_tension"]
+    assert after["separation_distress"] > before["separation_distress"]
+    assert (tmp_path / ".eris_home" / "ai_state_reducer.json").is_file()
+    rt.agent_tools_capability.close()
+
+    # Reload in a fresh runtime -> state persists across restarts!
+    rt2 = ErisCleanRuntime(
+        workspace_root=tmp_path,
+        godot_port=0,
+        live2d_port=0,
+        enable_tts=False,
+        enable_ui_confirm=False,
+        llm_caller=lambda _m: '{"kind":"move","say":"...","delivery":"sad_empathy"}',
+    )
+    reloaded = rt2.ai_state_reducer.snapshot().personality.mood
+    assert reloaded["social_safety"] == after["social_safety"]
+    assert reloaded["anxiety_tension"] == after["anxiety_tension"]
+    prompt = rt2._build_system_prompt("chào")
+    assert "social_safety=" in prompt and "anxiety_tension=" in prompt
+    rt2.agent_tools_capability.close()

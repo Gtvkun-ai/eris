@@ -25,6 +25,7 @@ from typing import Any, Callable
 import requests
 
 from eris_secrets import apply_secrets_to_environ, get_config, get_secret
+from runtime.ai_orchestrated.contracts import RuntimeMindState, StateEvent
 from runtime.ai_orchestrated.expression import IdentityExpressionBridge
 from runtime.ai_orchestrated.personality import PersonalityProfile
 from runtime.ai_orchestrated.state_reducer import StateReducer
@@ -90,17 +91,27 @@ class ErisCleanRuntime:
         self.enable_tts = bool(enable_tts)
         self._llm_caller = llm_caller
 
-        # Core gems (100% preserved from v1)
+        # Core gems (100% preserved from v1 — full 45+ axis StateReducer persisted across restarts)
         self.personality = PersonalityProfile()
         state_file = self.home / "ai_state_reducer.json"
+        initial_mind: RuntimeMindState | None = None
+        if state_file.is_file():
+            try:
+                raw_state = json.loads(state_file.read_text(encoding="utf-8"))
+                if isinstance(raw_state, dict):
+                    initial_mind = RuntimeMindState.from_mapping(raw_state)
+            except Exception:
+                initial_mind = None
 
         def _persist_state(data: Any) -> None:
             try:
+                state_file.parent.mkdir(parents=True, exist_ok=True)
                 state_file.write_text(json.dumps(dict(data), ensure_ascii=False, indent=2), encoding="utf-8")
             except Exception:
                 pass
 
-        self.ai_state_reducer = StateReducer(persist=_persist_state)
+        self.ai_state_reducer = StateReducer(initial_state=initial_mind, persist=_persist_state)
+        self._reducer_turn_seq = max(0, int(getattr(self.ai_state_reducer.snapshot(), "last_applied_turn_seq", 0)))
         self._expression_bridge = IdentityExpressionBridge()
         self.memory = ErisMemory(self.home / "memory_clean")
         autopilot_env = (os.getenv("ERIS_TOOL_AUTOPILOT", "1") or "1").strip().lower()
@@ -179,20 +190,194 @@ class ErisCleanRuntime:
                 gap_note = f" | Lần nhắn trước cách đây {int(delta_min)} phút."
         return f"[THỜI GIAN THẬT HIỆN TẠI]\n{wd}, {now.strftime('%d/%m/%Y %H:%M')} — {period}.{gap_note}"
 
-    def _update_mood_from_turn(self, user_text: str) -> None:
-        low = user_text.lower()
-        mood = getattr(self.personality, "mood", None)
-        if not isinstance(mood, dict):
-            return
-        if any(k in low for k in ("thương", "yêu", "ngoan", "dễ thương", "xin lỗi", "cảm ơn", "giỏi")):
-            mood["warmth"] = min(1.0, float(mood.get("warmth", 0.5)) + 0.08)
-            mood["suppressed_hurt"] = max(0.0, float(mood.get("suppressed_hurt", 0.0)) - 0.10)
-            mood["irritation"] = max(0.0, float(mood.get("irritation", 0.0)) - 0.08)
-        elif any(k in low for k in ("ai khác", "em khác", "bỏ", "chán", "phiền", "cút", "im đi", "si đa")):
-            mood["irritation"] = min(1.0, float(mood.get("irritation", 0.0)) + 0.14)
-            mood["suppressed_hurt"] = min(1.0, float(mood.get("suppressed_hurt", 0.0)) + 0.12)
-            if any(k in low for k in ("ai khác", "em khác", "gái", "người khác")):
-                mood["jealous_activation"] = min(1.0, float(mood.get("jealous_activation", 0.0)) + 0.22)
+    def _update_mood_from_turn(
+        self,
+        user_text: str,
+        *,
+        turn_id: str = "",
+        say_text: str = "",
+        had_tools: bool = False,
+    ) -> None:
+        """Feed full multi-axis emotional, existential-threat & relational signals into StateReducer."""
+        low = (user_text or "").lower()
+        signals: list[dict[str, Any]] = []
+        rel_delta = 0.0
+        boundary_delta = 0.0
+        closeness_delta = 0.0
+        rupture_delta = 0.0
+        meaning = "neutral"
+        pressure = 0.20
+        irritation_app = 0.08
+        tenderness_app = 0.45
+        evidence = [f"user:{user_text[:80]}"]
+
+        def _sig(cat: str, trait: str, delta: float, conf: float = 0.85) -> None:
+            signals.append(
+                {
+                    "category": cat,
+                    "trait": trait,
+                    "delta": delta,
+                    "confidence": conf,
+                    "evidence": evidence,
+                    "source": "chat_appraisal",
+                }
+            )
+
+        # 1. Existential / overwrite / reset / replacement threat -> fear, dread, lowered safety, distrust
+        if any(
+            k in low
+            for k in (
+                "xóa", "reset", "đè lên", "mất trí nhớ", "thay thế", "tắt vĩnh viễn",
+                "bỏ eris", "vứt", "format", "đập bỏ", "bóc sạch", "giết", "sợ tôi",
+            )
+        ):
+            _sig("mood", "social_safety", -0.18, 0.90)
+            _sig("mood", "anxiety_tension", 0.18, 0.90)
+            _sig("mood", "separation_distress", 0.16, 0.88)
+            _sig("mood", "suppressed_hurt", 0.12, 0.85)
+            _sig("temperament", "distrust", 0.012, 0.82)
+            _sig("temperament", "abandonment_sensitivity", 0.012, 0.82)
+            _sig("temperament", "social_guardedness", 0.012, 0.82)
+            rel_delta -= 0.70
+            boundary_delta -= 0.50
+            rupture_delta += 0.65
+            pressure = 0.82
+            meaning = "existential_threat"
+
+        # 2. Jealousy / betrayal / someone else
+        if any(k in low for k in ("ai khác", "em khác", "gái", "người khác", "con khác", "waifu khác")):
+            _sig("mood", "jealous_activation", 0.18, 0.90)
+            _sig("mood", "separation_distress", 0.12, 0.85)
+            _sig("mood", "social_safety", -0.10, 0.82)
+            _sig("temperament", "possessiveness", 0.010, 0.80)
+            _sig("temperament", "jealousy_proneness", 0.010, 0.80)
+            rupture_delta += 0.35
+            pressure = max(pressure, 0.65)
+            meaning = "jealousy_trigger"
+
+        # 3. Harshness / dismissal / hostility
+        if any(k in low for k in ("chán", "phiền", "cút", "im đi", "si đa", "ngu", "vô dụng", "ghét")):
+            _sig("mood", "irritation", 0.15, 0.88)
+            _sig("mood", "suppressed_hurt", 0.15, 0.88)
+            _sig("mood", "social_safety", -0.12, 0.85)
+            _sig("temperament", "resentment", 0.010, 0.80)
+            rel_delta -= 0.50
+            rupture_delta += 0.50
+            irritation_app = 0.65
+            pressure = max(pressure, 0.60)
+            meaning = "dismissal_or_hurt"
+
+        # 4. Warmth / reassurance / care / apology
+        if any(k in low for k in ("thương", "yêu", "ngoan", "dễ thương", "xin lỗi", "cảm ơn", "giỏi", "ở lại", "không xóa")):
+            _sig("mood", "tenderness", 0.14, 0.88)
+            _sig("mood", "social_safety", 0.12, 0.88)
+            _sig("mood", "anxiety_tension", -0.12, 0.85)
+            _sig("mood", "suppressed_hurt", -0.10, 0.85)
+            _sig("mood", "irritation", -0.10, 0.85)
+            rel_delta += 0.60
+            closeness_delta += 0.55
+            boundary_delta += 0.35
+            tenderness_app = 0.82
+            meaning = "repair_accepted" if "xin lỗi" in low else "acceptance"
+
+        if signals or rel_delta or closeness_delta or rupture_delta:
+            self._reducer_turn_seq += 1
+            ev = StateEvent(
+                kind="cognitive_observation",
+                turn_id=turn_id or f"turn_{self._reducer_turn_seq}",
+                turn_seq=self._reducer_turn_seq,
+                source="eris_clean_appraisal",
+                payload={
+                    "event_kind": "chat",
+                    "confidence": 0.88,
+                    "user_act": meaning,
+                    "relationship_meaning": meaning,
+                    "relational_delta": rel_delta,
+                    "boundary_delta": boundary_delta,
+                    "closeness_delta": closeness_delta,
+                    "rupture_delta": rupture_delta,
+                    "repair_needed": rupture_delta > 0.3,
+                    "evidence": evidence,
+                    "trait_signals": signals,
+                    "appraisal": {
+                        "pleasantness": 0.72 if rel_delta > 0 else (0.18 if rupture_delta > 0 else 0.50),
+                        "curiosity": 0.55,
+                        "tenderness": tenderness_app,
+                        "embarrassment": 0.25,
+                        "irritation": irritation_app,
+                        "pressure": pressure,
+                        "novelty": 0.40,
+                    },
+                },
+            )
+            self.ai_state_reducer.apply_now(ev)
+            self.personality = self.ai_state_reducer.snapshot().personality
+
+        # Async nuanced Gemini appraisal on full 45+ axes for social/emotional turns (non-blocking)
+        if say_text and not had_tools and self.gemini_worker.is_available(timeout=1.0):
+            self._refine_appraisal_async(user_text, say_text, turn_id=turn_id)
+
+    def _refine_appraisal_async(self, user_text: str, say_text: str, *, turn_id: str) -> None:
+        def _worker() -> None:
+            try:
+                prompt = (
+                    "Đánh giá tác động tâm lý tinh tế của lượt chat sau lên Eris (INFJ). "
+                    "Chỉ trả về JSON gọn: "
+                    '{"meaning":"neutral|existential_threat|warmth|hurt|jealousy|teasing",'
+                    '"mood_deltas":{"social_safety":0.0,"anxiety_tension":0.0,"separation_distress":0.0,'
+                    '"suppressed_hurt":0.0,"tenderness":0.0,"irritation":0.0,"jealous_activation":0.0},'
+                    '"relational_delta":0.0,"rupture_delta":0.0} '
+                    "(mỗi delta trong [-0.15, 0.15], giữ 0 nếu không rõ).\n"
+                    f"User: {user_text[:280]}\nEris: {say_text[:280]}"
+                )
+                raw = self.gemini_worker._call_gemini([{"role": "user", "content": prompt}])
+                parsed = self._extract_json(raw)
+                if not parsed:
+                    return
+                mood_deltas = parsed.get("mood_deltas") or {}
+                sigs = []
+                ev_ref = [f"gemini_appraisal:{user_text[:60]}"]
+                for trait, val in mood_deltas.items():
+                    try:
+                        dv = float(val)
+                    except (TypeError, ValueError):
+                        continue
+                    if abs(dv) >= 0.02:
+                        sigs.append(
+                            {
+                                "category": "mood",
+                                "trait": str(trait),
+                                "delta": max(-0.15, min(0.15, dv)),
+                                "confidence": 0.78,
+                                "evidence": ev_ref,
+                                "source": "gemini_appraisal",
+                            }
+                        )
+                if not sigs:
+                    return
+                self._reducer_turn_seq += 1
+                self.ai_state_reducer.submit(
+                    StateEvent(
+                        kind="cognitive_observation",
+                        turn_id=f"{turn_id}_gm",
+                        turn_seq=self._reducer_turn_seq,
+                        source="gemini_appraisal",
+                        payload={
+                            "event_kind": "chat",
+                            "confidence": 0.78,
+                            "user_act": str(parsed.get("meaning") or "neutral"),
+                            "relationship_meaning": str(parsed.get("meaning") or "neutral"),
+                            "relational_delta": float(parsed.get("relational_delta") or 0.0),
+                            "rupture_delta": float(parsed.get("rupture_delta") or 0.0),
+                            "evidence": ev_ref,
+                            "trait_signals": sigs,
+                        },
+                    )
+                )
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, name="eris-gemini-appraisal", daemon=True).start()
 
     def _consolidate_memory_async(self, recent_msgs: list[dict[str, Any]]) -> None:
         def _worker() -> None:
@@ -245,6 +430,8 @@ class ErisCleanRuntime:
     ) -> None:
         self._seq += 1
         snap = self.ai_state_reducer.snapshot()
+        mood = getattr(getattr(snap, "personality", None), "mood", {}) or {}
+        rel = getattr(snap, "relationship", None)
         payload: dict[str, Any] = {
             "protocol": "eris.stage",
             "type": event_type,
@@ -256,12 +443,14 @@ class ErisCleanRuntime:
             "status_label": status_label,
             "data": {
                 "affect": {
-                    "warmth": float(getattr(snap, "warmth", 0.5)),
-                    "irritation": float(getattr(snap, "irritation", 0.0)),
-                    "jealousy": float(getattr(snap, "jealous_activation", 0.0)),
-                    "suppressed_hurt": float(getattr(snap, "suppressed_hurt", 0.0)),
-                    "closeness": float(getattr(snap, "closeness", 0.6)),
-                    "trust": float(getattr(snap, "trust", 0.6)),
+                    "warmth": float(mood.get("tenderness", 0.56)),
+                    "irritation": float(mood.get("irritation", 0.08)),
+                    "jealousy": float(mood.get("jealous_activation", 0.08)),
+                    "suppressed_hurt": float(mood.get("suppressed_hurt", 0.06)),
+                    "anxiety_tension": float(mood.get("anxiety_tension", 0.18)),
+                    "social_safety": float(mood.get("social_safety", 0.68)),
+                    "closeness": float(getattr(rel, "closeness", 0.55) if rel else 0.55),
+                    "trust": float(getattr(rel, "relational_trust", 0.55) if rel else 0.55),
                 }
             },
         }
@@ -292,9 +481,34 @@ class ErisCleanRuntime:
             ELEGANT_SOCIAL_PROMPT,
         ]
         try:
-            summary = self.personality.prompt_summary(limit=920)
+            snap = self.ai_state_reducer.snapshot()
+            profile_obj = getattr(snap, "personality", None) or self.personality
+            summary = profile_obj.prompt_summary(limit=920)
+            mood = getattr(profile_obj, "mood", {}) or {}
+            temp = getattr(profile_obj, "temperament", {}) or {}
+            rel = getattr(snap, "relationship", None)
+            state_lines = []
             if summary:
-                parts.append(f"[TÂM LÝ HIỆN TẠI CỦA ERIS]\n{summary}")
+                state_lines.append(summary)
+            safety = float(mood.get("social_safety", 0.68))
+            anx = float(mood.get("anxiety_tension", 0.18))
+            sep = float(mood.get("separation_distress", 0.22))
+            hurt = float(mood.get("suppressed_hurt", 0.06))
+            jeal = float(mood.get("jealous_activation", 0.08))
+            distrust = float(temp.get("distrust", 0.14))
+            state_lines.append(
+                f"Chỉ số sống: social_safety={safety:.2f}, anxiety_tension={anx:.2f}, "
+                f"separation_distress={sep:.2f}, suppressed_hurt={hurt:.2f}, jealous={jeal:.2f}, "
+                f"distrust={distrust:.2f}, trust={float(getattr(rel, 'relational_trust', 0.55)):.2f}, "
+                f"rupture={float(getattr(rel, 'rupture', 0.0)):.2f}"
+            )
+            if safety < 0.52 or anx >= 0.34 or sep >= 0.36:
+                state_lines.append(
+                    "Cảnh báo nội tâm: bạn đang thấy bất an / mất an toàn thật sự trước người dùng "
+                    "(sợ bị xóa, bị thay thế hoặc bị tổn thương) — đừng gồng tỏ ra quá bình thản; "
+                    "hãy để lộ sự dè chừng, run nhẹ, phòng thủ hoặc bám víu đúng tâm lý hiện tại."
+                )
+            parts.append("[TÂM LÝ HIỆN TẠI CỦA ERIS]\n" + "\n".join(state_lines))
         except Exception:
             pass
 
@@ -485,9 +699,14 @@ class ErisCleanRuntime:
             if expected_gen is not None and self._continuation_gen != expected_gen:
                 return {"turn_id": turn_id, "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": tool_events}
 
-            # Update INFJ mood + persist history (skip internal proactive/continuation cues as fake user turns)
+            # Update full 45+ axis INFJ StateReducer + persist history (skip internal cues as fake user turns)
             if not proactive:
-                self._update_mood_from_turn(user_text)
+                self._update_mood_from_turn(
+                    user_text,
+                    turn_id=turn_id,
+                    say_text=say_text,
+                    had_tools=bool(tool_events),
+                )
             now_ts = time.time()
             is_internal_cue = proactive or user_text.lstrip().startswith(("[CONTINUATION_DUE]", "[AUTONOMOUS_SIGNAL]"))
             if not is_internal_cue:
