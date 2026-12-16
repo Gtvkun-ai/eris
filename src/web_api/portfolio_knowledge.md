@@ -1,6 +1,6 @@
 # Tri thức Portfolio của Gtvkun (Dành cho Eris bản Web)
 
-- **Chủ nhân / Tác giả:** Gtvkun (Duy) — sinh viên năm 3 ngành CNTT / Game & AI Systems tại Việt Nam.
+- **Chủ nhân / Tác giả:** Cao Nguyễn Yên Hoà (biệt danh: Gtvkun) — sinh viên năm 3 ngành CNTT tại Đại học Sài Gòn (SGU), hiện đang sống tại TP. Hồ Chí Minh.
 - **Thế mạnh chính:** Xây dựng hệ thống đa tiến trình (C# + Python + Web), kiến trúc AI Agent / Affective Computing, Game Dev HD-2D (Godot, GLSL shaders, tools pipeline), và Creative Web Frontend.
 
 ## 3 dự án tiêu biểu của Gtvkun
