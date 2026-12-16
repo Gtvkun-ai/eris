@@ -35,6 +35,7 @@ from runtime.conversation.root_prompt_contract import (
     ROOT_SYSTEM_CORE,
     SOCIAL_JUDGMENT_PROMPT,
 )
+from runtime.context_compactor import ContextCompactor
 from runtime.eris_memory import ErisMemory
 from runtime.gemini_tool_worker import GeminiToolWorker
 from runtime.proactive_watcher import ProactiveWatcher
@@ -120,6 +121,7 @@ class ErisCleanRuntime:
             live2d_port=live2d_port,
         )
         self.proactive_watcher = ProactiveWatcher(self)
+        self.context_compactor = ContextCompactor(self)
 
         self.llm_base_url, self.llm_api_key, self.llm_model = _resolve_llm_endpoint()
         self._history_path = self.home / "recent_history.json"
@@ -295,6 +297,10 @@ class ErisCleanRuntime:
                 parts.append(f"[TÂM LÝ HIỆN TẠI CỦA ERIS]\n{summary}")
         except Exception:
             pass
+
+        digest_block = self.context_compactor.render_prompt_block(max_chars=950)
+        if digest_block:
+            parts.append(digest_block)
 
         profile = self.memory.read_profile(max_chars=900)
         if profile:
@@ -485,7 +491,9 @@ class ErisCleanRuntime:
             self._history.append({"role": "user", "content": user_text, "ts": now_ts})
             self._history.append({"role": "assistant", "content": say_text, "ts": now_ts})
             if len(self._history) > 24:
-                self._history = self._history[-24:]
+                overflow = self._history[:-16]
+                self._history = self._history[-16:]
+                self.context_compactor.compact_history_async(overflow)
             self._save_history()
 
             self._turn_counter += 1
@@ -595,6 +603,7 @@ class ErisCleanRuntime:
         )
         self.emit_live2d("studio_cue", emotion=self._current_expression())
         self.proactive_watcher.start()
+        self.context_compactor.start()
         try:
             while not self._stop.is_set():
                 try:
@@ -610,6 +619,7 @@ class ErisCleanRuntime:
         except KeyboardInterrupt:
             pass
         finally:
+            self.context_compactor.stop()
             self.proactive_watcher.stop()
             sock.close()
             self.agent_tools_capability.close()

@@ -177,3 +177,37 @@ def test_autopilot_auto_approves_and_blocks_catastrophic_shell(tmp_path: Path) -
     )
     assert bad["status"] == "blocked"
     cap.close()
+
+
+def test_gemini_context_compactor_history_and_activity(tmp_path: Path) -> None:
+    rt = ErisCleanRuntime(
+        workspace_root=tmp_path,
+        godot_port=0,
+        live2d_port=0,
+        enable_tts=False,
+        enable_ui_confirm=False,
+        llm_caller=lambda _m: '{"kind":"move","say":"ok","delivery":"calm"}',
+    )
+    rt.gemini_worker._caller = lambda msgs: (
+        "Chủ đang tối ưu Eris và portfolio gtvk-u01."
+        if "Chuỗi cửa sổ" in str(msgs[-1]["content"])
+        else "Hai người vừa bàn về hướng Eris hiểu chủ và làm việc vặt."
+    )
+    rt.context_compactor.sample_active_window("VS Code - eris")
+    rt.context_compactor.sample_active_window("Edge - gtvk-u01")
+    digest = rt.context_compactor.compact_activity_sync()
+    assert "gtvk-u01" in digest
+
+    summary = rt.context_compactor.compact_history_sync(
+        [
+            {"role": "user", "content": "Tôi muốn Eris hiểu chủ làm gì hơn"},
+            {"role": "assistant", "content": "Được, tôi sẽ để ý giúp bạn."},
+        ]
+    )
+    assert "hiểu chủ" in summary
+
+    block = rt.context_compactor.render_prompt_block()
+    assert "[NGỮ CẢNH ĐÃ BIÊN GỌN (Gemini Observer)]" in block
+    assert "gtvk-u01" in block
+    assert "hiểu chủ" in block
+    rt.agent_tools_capability.close()

@@ -96,6 +96,8 @@ class ProactiveWatcher:
             parts.append(f"Cửa sổ đang mở: {title}")
         if caption:
             parts.append(f"Màn hình hiện tại: {caption}")
+            if hasattr(self.runtime, "context_compactor"):
+                self.runtime.context_compactor.record_screen_caption(caption)
         self._last_window_title = title
         return " | ".join(parts)
 
