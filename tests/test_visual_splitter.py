@@ -60,3 +60,13 @@ def test_plain_text_passes_through_untouched() -> None:
     assert res.has_visual is False
     assert res.spoken_vi == "Ừ, chuẩn bị đi. Nãy giờ tôi ngồi chờ được giao việc nè."
     assert res.spoken_ja == "うん、準備して。"
+
+
+def test_fast_lead_ja_trimming() -> None:
+    from runtime.eris_core import ErisCleanRuntime
+
+    long_ja = "表にまとめたよ。最初の部分は制限派の主張だよ。" + "とても長い補足説明が続いています。" * 10
+    trimmed = ErisCleanRuntime._trim_fast_lead_ja(long_ja, max_chars=90)
+    assert len(trimmed) <= 90
+    assert trimmed.startswith("表にまとめたよ。")
+    assert trimmed.endswith("。")

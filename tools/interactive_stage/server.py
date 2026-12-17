@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -40,6 +41,28 @@ from runtime.study_orchestrator import (  # noqa: E402
 SAMPLE_STUDY_DOC = WORKSPACE_ROOT / "data" / "study_samples" / "pldc_sample.md"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = int(os.getenv("ERIS_STAGE_PORT", "5188"))
+ERIS_BACKEND_HOST = os.getenv("ERIS_BACKEND_HOST", "127.0.0.1")
+ERIS_BACKEND_PORT = int(os.getenv("ERIS_BACKEND_PORT", "4243"))
+
+
+def emit_stage_wakeup(event: str, summary: str, *, detail: dict[str, Any] | None = None) -> bool:
+    """Send a tiny UDP event to eris_core (port 4243) so Eris speaks immediately on Stage actions."""
+    if os.getenv("ERIS_STAGE_NO_WAKEUP", "").strip() in {"1", "true", "yes"}:
+        return False
+    payload = {
+        "type": "stage_event",
+        "event": str(event),
+        "summary": str(summary)[:320],
+        "detail": detail or {},
+        "ts": round(time.time(), 3),
+    }
+    try:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.sendto(data, (ERIS_BACKEND_HOST, ERIS_BACKEND_PORT))
+        return True
+    except OSError:
+        return False
 
 SCENE_DEFAULTS: dict[str, dict[str, Any]] = {
     "pendulum": {
@@ -623,6 +646,9 @@ def _make_handler(hub: StageHub) -> type[BaseHTTPRequestHandler]:
 
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
+            if path == "/health":
+                self._send_json(HTTPStatus.OK, {"ok": True, "url": hub.url, "clients": hub.subscriber_count()})
+                return
             if path == "/api/state":
                 self._send_json(HTTPStatus.OK, hub.snapshot())
                 return
@@ -687,6 +713,14 @@ def _make_handler(hub: StageHub) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/interact":
                 snap = hub.record_interaction(payload)
+                if str(payload.get("kind") or "") == "answer":
+                    choice = str(payload.get("choice") or "").strip()
+                    if choice:
+                        emit_stage_wakeup(
+                            "socratic_answer",
+                            f"Người dùng vừa chọn đáp án trên Stage: '{choice}'",
+                            detail={"scene": snap.get("scene"), "choice": choice},
+                        )
                 self._send_json(HTTPStatus.OK, {"ok": True, "revision": snap["revision"]})
                 return
             if path == "/api/demo":
@@ -709,12 +743,23 @@ def _make_handler(hub: StageHub) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"ok": True, "state": snap})
                 return
             if path == "/api/study/focus":
+                aid = str(payload.get("anchor_id") or "")
+                st = str(payload.get("status") or "viewing")
                 hub.blackboard.record_user_focus(
-                    anchor_id=str(payload.get("anchor_id") or ""),
-                    status=str(payload.get("status") or "viewing"),
+                    anchor_id=aid,
+                    status=st,
                     note=str(payload.get("note") or ""),
                 )
-                self._send_json(HTTPStatus.OK, {"ok": True, "brief": hub.conductor.build_voice_brief()})
+                brief = hub.conductor.build_voice_brief()
+                if st in {"confused", "read"}:
+                    anchor_txt = str((brief.get("active_anchor") or {}).get("text") or "")[:160]
+                    ev_name = "user_confused" if st == "confused" else "read_confirmed"
+                    emit_stage_wakeup(
+                        ev_name,
+                        f"Dòng {aid}: {anchor_txt}",
+                        detail={"anchor_id": aid, "status": st, "directive": brief.get("directive", "")},
+                    )
+                self._send_json(HTTPStatus.OK, {"ok": True, "brief": brief})
                 return
             if path == "/api/study/goal":
                 hub.blackboard.set_goal_mode(str(payload.get("goal_mode") or "exam_cram"))
@@ -743,7 +788,17 @@ def _make_handler(hub: StageHub) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/study/drill_answer":
                 ans = str(payload.get("answer") or "")
-                hub.worker.evaluate_drill_async(ans, use_llm=True)
+                use_llm = os.getenv("ERIS_STAGE_OFFLINE_WORKER", "").strip() not in {"1", "true", "yes"}
+
+                def _grade_and_wake() -> None:
+                    res = hub.worker.evaluate_drill_sync(ans, use_llm=use_llm)
+                    emit_stage_wakeup(
+                        "drill_graded",
+                        f"Worker vừa chấm bài ráp tay: {res.get('score')}/{res.get('max_score')} điểm. {res.get('feedback', '')}",
+                        detail=res,
+                    )
+
+                threading.Thread(target=_grade_and_wake, daemon=True).start()
                 self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "status": "grading"})
                 return
             if path == "/api/study/synthesize":

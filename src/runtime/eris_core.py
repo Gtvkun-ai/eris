@@ -138,6 +138,7 @@ class ErisCleanRuntime:
         self.llm_base_url, self.llm_api_key, self.llm_model = _resolve_llm_endpoint()
         self._history_path = self.home / "recent_history.json"
         self._history: list[dict[str, Any]] = self._load_history()
+        self._last_stage_event_at: float = 0.0
         self._turn_counter = 0
         self._continuation_gen = 0
         self._stop = threading.Event()
@@ -540,7 +541,8 @@ class ErisCleanRuntime:
             "KHÔNG BAO GIỜ đọc bảng Markdown `|...|` dài hoặc code dài vào `say`/`speech_ja` (vừa tốn TTS vừa khó nghe). "
             "Khi người dùng gửi nhiều link/nguồn cần tổng hợp, xin 'làm bảng lên màn hình', hoặc hỏi Toán/Vật lý trực quan, "
             "hãy gọi trực tiếp `mcp_eris_stage_study_synthesize_sources`, `mcp_eris_stage_study_load_doc`, hoặc `mcp_eris_stage_stage_show` "
-            "(pendulum/projectile/wave/function_plot/custom_html) để TỰ BUNG BẢNG NỔI LÊN MÀN HÌNH, rồi trong `say` chỉ nói ngắn 2–3 câu dẫn sang bảng.\n"
+            "(pendulum/projectile/wave/function_plot/custom_html) để TỰ BUNG BẢNG NỔI LÊN MÀN HÌNH, rồi trong `say` chỉ nói ngắn 1–2 câu (~15–35 từ) dẫn sang bảng để TTS phản hồi tức thì.\n"
+            "- Khi nhận `[STAGE_EVENT]` (người dùng vừa bấm Đã đọc / Khó hiểu / chọn đáp án / vừa chấm bài trên Stage), phản hồi NGAY trong 1–2 câu ngắn tự nhiên đúng sự kiện đó.\n"
             "- Bạn đang chạy TRỰC TIẾP trên chính máy Windows local của người dùng (ổ C:\\...). "
             "Khi người dùng đưa đường dẫn trên máy (kể cả `file:///...` hay file `.pdf`), bạn với tới và đọc được bình thường "
             "(KHÔNG xin `run_shell` nếu chỉ cần xem/đọc file, và KHÔNG nói 'đường dẫn trên máy bạn không với tới được').\n"
@@ -608,6 +610,23 @@ class ErisCleanRuntime:
                 self._last_llm_at = time.monotonic()
         assert last_exc is not None
         raise last_exc
+
+    @staticmethod
+    def _trim_fast_lead_ja(text: str, max_chars: int = 150) -> str:
+        """Keep Japanese TTS lead-in short (<3s synth) when the detailed visual card is already on Stage."""
+        clean = (text or "").strip()
+        if len(clean) <= max_chars:
+            return clean
+        parts = re.split(r"(?<=[。！？!?])", clean)
+        out = ""
+        for p in parts:
+            if not p:
+                continue
+            if len(out) + len(p) <= max_chars or not out:
+                out += p
+            else:
+                break
+        return out[:max_chars].strip()
 
     @staticmethod
     def _strip_search_banner(text: str) -> str:
@@ -928,7 +947,7 @@ class ErisCleanRuntime:
                 split_res = split_visual_blocks(say_text, speech_ja)
                 if split_res.has_visual:
                     say_text = split_res.spoken_vi
-                    speech_ja = split_res.spoken_ja
+                    speech_ja = self._trim_fast_lead_ja(split_res.spoken_ja, max_chars=150)
                     if self.agent_tools_capability.registry.get("mcp_eris_stage_stage_show") is not None:
                         _v_title = split_res.visual_title
                         _v_html = split_res.visual_html
@@ -964,7 +983,9 @@ class ErisCleanRuntime:
                     inner=inner_state,
                 )
             now_ts = time.time()
-            is_internal_cue = proactive or user_text.lstrip().startswith(("[CONTINUATION_DUE]", "[AUTONOMOUS_SIGNAL]"))
+            is_internal_cue = proactive or user_text.lstrip().startswith(
+                ("[CONTINUATION_DUE]", "[AUTONOMOUS_SIGNAL]", "[STAGE_EVENT]")
+            )
             if not is_internal_cue:
                 self._history.append({"role": "user", "content": user_text, "ts": now_ts})
             self._history.append({"role": "assistant", "content": say_text, "ts": now_ts})
@@ -1074,6 +1095,30 @@ class ErisCleanRuntime:
             if text:
                 self._continuation_gen += 1
                 threading.Thread(target=self.process_chat_turn, args=(text,), daemon=True).start()
+            return
+        if mtype == "stage_event":
+            now = time.monotonic()
+            if now - self._last_stage_event_at < 3.0:
+                return
+            self._last_stage_event_at = now
+            ev = str(msg.get("event") or "interaction").strip()
+            summary = str(msg.get("summary") or "").strip()
+            detail = msg.get("detail") if isinstance(msg.get("detail"), dict) else {}
+            directive = str(detail.get("directive") or "").strip()
+            cue = (
+                f"[STAGE_EVENT:{ev}] {summary}"
+                + (f" | Gợi ý sư phạm: {directive}" if directive else "")
+                + " — Hãy phản hồi ngắn gọn 1–2 câu thật tự nhiên ngay lúc này."
+            )
+            expr = "concerned" if ev == "user_confused" else "warm" if ev == "drill_graded" else "curious"
+            self.emit_live2d("studio_cue", emotion=expr, motion="glance_left")
+            self._continuation_gen += 1
+            threading.Thread(
+                target=self.process_chat_turn,
+                args=(cue,),
+                kwargs={"force_expression": expr},
+                daemon=True,
+            ).start()
             return
         if mtype == "settings_health":
             self.send_udp(

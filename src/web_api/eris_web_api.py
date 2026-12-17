@@ -402,8 +402,11 @@ def _nudge_session_mood(sess: VisitorSession, user_text: str) -> None:
         mood["suppressed_hurt"] = min(1.0, float(mood.get("suppressed_hurt", 0.06)) + 0.12)
 
 
+_VN_TZ = datetime.timezone(datetime.timedelta(hours=7))
+
+
 def _build_single_user_prompt(sess: VisitorSession, user_text: str) -> str:
-    now_str = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
+    now_str = datetime.datetime.now(_VN_TZ).strftime("%H:%M ngày %d/%m/%Y (giờ Việt Nam, UTC+7)")
     summary = ""
     try:
         summary = sess.personality.prompt_summary(limit=720)
