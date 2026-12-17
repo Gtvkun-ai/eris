@@ -18,6 +18,7 @@
       </div>
 
       <nav class="scene-pills" aria-label="Chuyển mô phỏng nhanh">
+        <button type="button" class="pill" data-scene="study_board">Học cùng Eris</button>
         <button type="button" class="pill" data-scene="pendulum">Con lắc</button>
         <button type="button" class="pill" data-scene="projectile">Ném xiên</button>
         <button type="button" class="pill" data-scene="wave">Sóng</button>
@@ -34,6 +35,62 @@
     <main class="viewport">
       <canvas id="stageCanvas"></canvas>
       <iframe id="sandboxFrame" class="sandbox-frame" sandbox="allow-scripts" hidden title="Eris Custom Simulation"></iframe>
+
+      <section id="studyBoard" class="study-board" hidden aria-label="Bảng học tương tác cùng Eris">
+        <div class="study-doc-pane">
+          <div class="pane-head">
+            <div class="pane-title-group">
+              <span class="pane-kicker">DOCUMENT SPOTLIGHT</span>
+              <strong id="studyDocTitle">Chưa nạp tài liệu</strong>
+            </div>
+            <div class="goal-switcher" id="goalSwitcher">
+              <button type="button" data-goal="exam_cram">Thi gấp</button>
+              <button type="button" data-goal="deep_mastery">Hiểu sâu</button>
+              <button type="button" data-goal="quick_drill">Ôn nhanh</button>
+            </div>
+            <span class="progress-badge" id="studyProgress">0 / 0</span>
+          </div>
+          <div class="spotlight-banner" id="spotlightBanner" hidden>
+            <span class="banner-dot"></span>
+            <span id="spotlightNoteText"></span>
+            <span class="worker-chip" id="workerStatusChip">Worker: idle</span>
+          </div>
+          <div class="anchor-list" id="anchorList"></div>
+        </div>
+
+        <aside class="study-notes-pane">
+          <div class="pane-head">
+            <div class="pane-title-group">
+              <span class="pane-kicker">SỔ TAY SỐNG · LIVE NOTES</span>
+              <strong id="notesCountTitle">0 ghi chú</strong>
+            </div>
+            <div class="notes-actions">
+              <button type="button" class="mini-pill" id="nextAnchorBtn" title="Chuyển tới dòng kế tiếp trong lộ trình">Dòng tiếp →</button>
+              <button type="button" class="mini-pill accent" id="exportNotesBtn" title="Tải xuống file Markdown">↓ .md</button>
+            </div>
+          </div>
+
+          <div class="drill-box" id="drillBox" hidden>
+            <div class="drill-head">
+              <span>ÉP RÁP TAY · ACTIVE DRILL</span>
+              <span id="drillScoreBadge" class="score-badge" hidden></span>
+            </div>
+            <p class="drill-question" id="drillQuestion"></p>
+            <textarea id="drillInput" rows="3" placeholder="Gõ nhanh gạch đầu dòng câu trả lời của bạn để Eris + Worker chấm theo thang điểm…"></textarea>
+            <div class="drill-actions">
+              <span class="drill-feedback" id="drillFeedback"></span>
+              <button type="button" class="wake-btn" id="submitDrillBtn">Nộp & Chấm điểm</button>
+            </div>
+          </div>
+
+          <div class="gaps-section" id="gapsSection" hidden>
+            <div class="sub-kicker">LỖI HAY VẤP (KNOWLEDGE GAPS)</div>
+            <div class="gaps-list" id="gapsList"></div>
+          </div>
+
+          <div class="notes-list" id="liveNotesList"></div>
+        </aside>
+      </section>
 
       <div class="telemetry-strip" id="telemetryStrip" aria-live="polite"></div>
 

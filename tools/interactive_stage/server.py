@@ -23,6 +23,19 @@ from pathlib import Path
 from typing import Any
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
+WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
+SRC_DIR = WORKSPACE_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from runtime.study_orchestrator import (  # noqa: E402
+    StudyBlackboard,
+    StudyConductor,
+    StudyWorkerPipeline,
+    ingest_document,
+)
+
+SAMPLE_STUDY_DOC = WORKSPACE_ROOT / "data" / "study_samples" / "pldc_sample.md"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = int(os.getenv("ERIS_STAGE_PORT", "5188"))
 
@@ -181,6 +194,79 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "description": "Thu gọn / chuyển Stage về trạng thái chờ khi kết thúc phần minh họa.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "study_load_doc",
+        "description": (
+            "Nạp tài liệu (.md, .txt, .pdf, .docx hoặc văn bản thô) vào Eris Study Board, "
+            "băm theo từng dòng (Document Spotlight), kích hoạt Gemini Worker biên dịch lộ trình & sổ tay sống theo mục tiêu."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path_or_text": {"type": "string", "description": "Đường dẫn file hoặc nội dung markdown/text."},
+                "title": {"type": "string", "description": "Tiêu đề tài liệu (tùy chọn)."},
+                "goal_mode": {
+                    "type": "string",
+                    "enum": ["exam_cram", "deep_mastery", "quick_drill"],
+                    "description": "Chế độ học: exam_cram (thi gấp), deep_mastery (hiểu sâu), quick_drill (ôn nhanh).",
+                },
+            },
+            "required": ["path_or_text"],
+        },
+    },
+    {
+        "name": "study_spotlight",
+        "description": "Chiếu Spotlight phát sáng đúng dòng `anchor_id` trên Study Board để ép người học đọc trước khi giảng.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "anchor_id": {"type": "string", "description": "Mã dòng (vd: p1_l004)."},
+                "note": {"type": "string", "description": "Lời dẫn ngắn hiện trên thanh banner spotlight."},
+                "step": {"type": "string", "enum": ["spotlight_read", "explain", "drill", "patch_note"]},
+            },
+            "required": ["anchor_id"],
+        },
+    },
+    {
+        "name": "study_drill",
+        "description": "Bật bài tập ráp tay (Active Recall) kèm thang điểm rubric ngay trên Study Board để người học tự gõ trả lời.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "Đề bài ráp tay ngắn."},
+                "rubric": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Danh sách các ý bắt buộc để Worker chấm điểm và vá lỗi.",
+                },
+                "hint": {"type": "string"},
+                "anchor_id": {"type": "string"},
+            },
+            "required": ["question"],
+        },
+    },
+    {
+        "name": "study_patch_note",
+        "description": "Vá trực tiếp 1 thẻ tri thức (rule, trap, gap_fix, summary) vào Sổ tay sống trên màn hình.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "content": {"type": "string"},
+                "tag": {"type": "string", "enum": ["rule", "trap", "gap_fix", "summary"]},
+                "anchor_id": {"type": "string"},
+            },
+            "required": ["title", "content"],
+        },
+    },
+    {
+        "name": "study_brief",
+        "description": (
+            "Lấy gói tóm tắt siêu gọn (<2.4 KB) từ Shared Blackboard cho DeepSeek Voice: "
+            "dòng đang spotlight, người dùng đã đọc đúng dòng chưa, lỗi hay vấp gần nhất và bước sư phạm tiếp theo."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -205,9 +291,57 @@ class StageHub:
             "params": dict(default["params"]),
             "custom_html": "",
             "prompt": None,
+            "study": None,
             "user_events": [],
             "updated_at": time.time(),
         }
+        self.blackboard = StudyBlackboard(
+            storage_dir=WORKSPACE_ROOT / ".eris_home" / "study_sessions",
+            on_change=self._on_study_change,
+        )
+        self.conductor = StudyConductor(self.blackboard)
+        self.worker = StudyWorkerPipeline(self.blackboard)
+
+    def _on_study_change(self, study_snap: dict[str, Any]) -> None:
+        with self._lock:
+            self._state["study"] = study_snap
+            self._broadcast_locked()
+
+    def ensure_study_sample_loaded(self) -> None:
+        snap = self.blackboard.snapshot()
+        if snap.get("document"):
+            return
+        if SAMPLE_STUDY_DOC.is_file():
+            doc = ingest_document(SAMPLE_STUDY_DOC, title="Pháp luật đại cương (Mẫu thực chiến)")
+            self.blackboard.load_document(doc, goal_mode="exam_cram")
+            self.worker.compile_document_sync(use_llm=False)
+            self.blackboard.set_drill(
+                question=(
+                    "Ráp tay nhanh Câu 3 (4đ): Nam (21 tuổi, nhận thức bình thường) say rượu lái xe máy tông anh Hùng gãy chân (18%). "
+                    "Gõ ngắn 5 mục ăn điểm!"
+                ),
+                rubric=[
+                    "Khách thể: sức khỏe, tài sản và trật tự ATGT",
+                    "Chủ thể: Nam 21 tuổi có năng lực trách nhiệm pháp lý",
+                    "Mặt khách quan: hành vi, hậu quả, nhân quả",
+                    "Mặt chủ quan: lỗi cố ý gián tiếp",
+                    "Trách nhiệm pháp lý: trách nhiệm hình sự và trách nhiệm dân sự",
+                ],
+                hint="Đừng quên câu năng lực ở Chủ thể và mục 5 Trách nhiệm pháp lý!",
+            )
+
+    def open_study_board(self, *, title: str | None = None, subtitle: str | None = None) -> dict[str, Any]:
+        study_snap = self.blackboard.snapshot()
+        with self._lock:
+            self._state["visible"] = True
+            self._state["scene"] = "study_board"
+            self._state["title"] = title or "Eris Study Board · Học cùng Eris"
+            self._state["subtitle"] = subtitle or "Document Spotlight • Sổ tay sống • Vấn đáp 2 chiều"
+            self._state["study"] = study_snap
+            self._broadcast_locked()
+            snap = json.loads(json.dumps(self._state, ensure_ascii=False))
+        snap["window_launched"] = self.ensure_window_open()
+        return snap
 
     @property
     def url(self) -> str:
@@ -465,6 +599,16 @@ def _make_handler(hub: StageHub) -> type[BaseHTTPRequestHandler]:
             if path == "/api/state":
                 self._send_json(HTTPStatus.OK, hub.snapshot())
                 return
+            if path == "/api/study/export":
+                md = hub.blackboard.export_markdown().encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="eris_live_notes.md"')
+                self.send_header("Content-Length", str(len(md)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(md)
+                return
             if path == "/api/events":
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -520,6 +664,11 @@ def _make_handler(hub: StageHub) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/demo":
                 scene = str(payload.get("scene") or "pendulum")
+                if scene == "study_board":
+                    hub.ensure_study_sample_loaded()
+                    snap = hub.open_study_board()
+                    self._send_json(HTTPStatus.OK, {"ok": True, "state": snap})
+                    return
                 snap = hub.show_scene(
                     scene=scene,
                     title=payload.get("title"),
@@ -531,6 +680,44 @@ def _make_handler(hub: StageHub) -> type[BaseHTTPRequestHandler]:
                     hint=payload.get("hint"),
                 )
                 self._send_json(HTTPStatus.OK, {"ok": True, "state": snap})
+                return
+            if path == "/api/study/focus":
+                hub.blackboard.record_user_focus(
+                    anchor_id=str(payload.get("anchor_id") or ""),
+                    status=str(payload.get("status") or "viewing"),
+                    note=str(payload.get("note") or ""),
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "brief": hub.conductor.build_voice_brief()})
+                return
+            if path == "/api/study/goal":
+                hub.blackboard.set_goal_mode(str(payload.get("goal_mode") or "exam_cram"))
+                hub.worker.compile_document_async(use_llm=True)
+                self._send_json(HTTPStatus.OK, {"ok": True})
+                return
+            if path == "/api/study/next":
+                snap = hub.blackboard.snapshot()
+                doc = snap.get("document") or {}
+                anchors = doc.get("anchors") or []
+                active = snap.get("active_anchor_id") or ""
+                next_id = ""
+                for idx, a in enumerate(anchors):
+                    if a.get("anchor_id") == active and idx + 1 < len(anchors):
+                        next_id = anchors[idx + 1]["anchor_id"]
+                        break
+                if not next_id and anchors:
+                    next_id = anchors[0]["anchor_id"]
+                if next_id:
+                    hub.blackboard.set_spotlight(
+                        next_id,
+                        step="spotlight_read",
+                        note="Đọc lướt dòng đang sáng rồi bấm 'Đã đọc' để Eris giảng tiếp.",
+                    )
+                self._send_json(HTTPStatus.OK, {"ok": True, "active_anchor_id": next_id})
+                return
+            if path == "/api/study/drill_answer":
+                ans = str(payload.get("answer") or "")
+                hub.worker.evaluate_drill_async(ans, use_llm=True)
+                self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "status": "grading"})
                 return
             if path == "/api/hide":
                 snap = hub.hide()
@@ -610,6 +797,52 @@ def dispatch_tool_call(hub: StageHub, name: str, arguments: dict[str, Any]) -> s
     if name == "stage_hide":
         hub.hide()
         return json.dumps({"ok": True, "visible": False}, ensure_ascii=False)
+    if name == "study_load_doc":
+        raw_src = str(args.get("path_or_text") or "").strip()
+        goal = str(args.get("goal_mode") or "exam_cram")
+        doc = ingest_document(raw_src, title=args.get("title"))
+        hub.blackboard.load_document(doc, goal_mode=goal)
+        hub.worker.compile_document_async(use_llm=True)
+        snap = hub.open_study_board(title=f"Học cùng Eris · {doc.title}")
+        return json.dumps(
+            {
+                "ok": True,
+                "url": hub.url,
+                "doc_title": doc.title,
+                "anchor_count": len(doc.anchors),
+                "goal_mode": goal,
+                "window_launched": snap.get("window_launched", False),
+                "brief": hub.conductor.build_voice_brief(),
+            },
+            ensure_ascii=False,
+        )
+    if name == "study_spotlight":
+        ok, _ = hub.blackboard.set_spotlight(
+            str(args.get("anchor_id") or ""),
+            step=str(args.get("step") or "spotlight_read"),
+            note=str(args.get("note") or ""),
+        )
+        hub.open_study_board()
+        return json.dumps({"ok": ok, "brief": hub.conductor.build_voice_brief()}, ensure_ascii=False)
+    if name == "study_drill":
+        hub.blackboard.set_drill(
+            question=str(args.get("question") or ""),
+            rubric=args.get("rubric") if isinstance(args.get("rubric"), list) else None,
+            hint=str(args.get("hint") or ""),
+            anchor_id=args.get("anchor_id"),
+        )
+        hub.open_study_board()
+        return json.dumps({"ok": True, "brief": hub.conductor.build_voice_brief()}, ensure_ascii=False)
+    if name == "study_patch_note":
+        hub.blackboard.patch_live_note(
+            title=str(args.get("title") or "Ghi chú"),
+            content=str(args.get("content") or ""),
+            tag=str(args.get("tag") or "summary"),
+            anchor_id=str(args.get("anchor_id") or ""),
+        )
+        return json.dumps({"ok": True, "live_notes_count": len(hub.blackboard.snapshot().get("live_notes") or [])}, ensure_ascii=False)
+    if name == "study_brief":
+        return json.dumps(hub.conductor.build_voice_brief(), ensure_ascii=False)
     raise ValueError(f"Unknown stage tool: {name}")
 
 
@@ -660,10 +893,14 @@ def main() -> None:
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--standalone", action="store_true", help="Run HTTP/SSE UI only (no MCP stdio loop)")
+    parser.add_argument("--study", action="store_true", help="Preload the Study Board sample on startup")
     parser.add_argument("--open", action="store_true", help="Immediately open app window in standalone mode")
     args = parser.parse_args()
 
     hub = StageHub(host=args.host, port=args.port, auto_launch=not args.standalone or args.open)
+    if args.study:
+        hub.ensure_study_sample_loaded()
+        hub.open_study_board()
     httpd = start_http_server(hub)
     try:
         if args.standalone:

@@ -1,14 +1,19 @@
 ---
 name: interactive-stage
-description: Bật bảng mô phỏng Toán/Vật lý tương tác thời gian thực (con lắc, ném xiên, sóng, đồ thị, hoặc HTML5/Canvas tùy biến) tự động hiện lúc Eris đang giảng và vấn đáp 2 chiều.
+description: Bật bảng mô phỏng Toán/Vật lý thời gian thực và bảng Học cùng Eris (Document Spotlight + Sổ tay sống + Ép ráp tay chấm điểm hậu trường qua MCP).
 ---
-# Quy trình dùng Eris Interactive Stage (MCP)
+# Quy trình điều phối Eris Interactive Stage & Study Orchestrator
 
-Khi người dùng hỏi về Toán, Vật lý, đồ thị, dao động hoặc cần hình dung trực quan:
-1. Gọi `mcp_eris_stage_stage_show` ngay trước hoặc song song khi giải thích:
-   - Dùng template có sẵn (`pendulum`, `projectile`, `wave`, `function_plot`) khi khớp chủ đề — chạy mượt 60fps và cho phép người dùng kéo trực tiếp.
-   - Dùng `scene="custom_html"` kèm đoạn HTML5/Canvas/SVG tự chứa (tối ưu nền tối `#060913`, màu nhấn `#38bdf8`/`#a78bfa`) cho các bài lạ ngoài template.
-   - Có thể truyền luôn `question`, `choices`, `hint` để hiện thanh vấn đáp ngay dưới mô phỏng.
-2. Khi dẫn dắt từng bước ("giờ thử tăng chiều dài dây lên 2.8m xem chu kỳ đổi thế nào"), gọi `mcp_eris_stage_stage_update` để thay đổi thông số trực tiếp trên màn hình không cần reload.
-3. Khi cần hỏi ngược người dùng, gọi `mcp_eris_stage_stage_ask` và sau đó gọi `mcp_eris_stage_stage_state(clear_events=true)` ở lượt kế tiếp để đọc xem người dùng vừa kéo thanh trượt tới đâu hoặc chọn đáp án nào.
-4. Khi chuyển hẳn sang chủ đề trò chuyện thường ngày không còn cần minh họa, gọi `mcp_eris_stage_stage_hide`.
+## A. Chế độ Học cùng Eris (Study Board — Tài liệu, Ôn thi, Giảng từng dòng)
+1. **Nạp & băm tài liệu:** Gọi `mcp_eris_stage_study_load_doc(path_or_text=..., goal_mode="exam_cram"|"deep_mastery"|"quick_drill")`.
+   - Worker hậu trường (Gemini) sẽ tự băm tài liệu, lập lộ trình và rút gọn Sổ tay sống theo đúng mục tiêu mà không làm khựng giọng nói của Eris.
+2. **Kiểm tra người dùng đọc đúng dòng chưa:** Gọi `mcp_eris_stage_study_brief()` (gói < 2.4 KB, an toàn cho DeepSeek).
+   - Luôn đọc trường `reading_state` và `directive`:
+     - `not_read_yet` / `looking_wrong_line`: nhắc người học nhìn đúng dòng đang phát sáng và bấm **✓ Đã đọc** trước khi giảng.
+     - `user_confused`: giải thích lại dòng đó bằng ví dụ đời thường ngắn gọn.
+     - `read_confirmed`: chốt ngắn 2–3 câu rồi gọi `mcp_eris_stage_study_drill` để ép ráp tay ngay.
+3. **Chiếu dòng mới & Vá sổ tay sống:** Dùng `mcp_eris_stage_study_spotlight(anchor_id=..., note=...)` để lật sang dòng kế tiếp và `mcp_eris_stage_study_patch_note` khi phát hiện bẫy điểm mới.
+
+## B. Chế độ Mô phỏng Toán / Vật lý (Simulation Stage)
+1. Gọi `mcp_eris_stage_stage_show` với `pendulum`, `projectile`, `wave`, `function_plot` hoặc `custom_html`.
+2. Dùng `mcp_eris_stage_stage_update` để đổi tham số realtime trong lúc Eris đang giảng, và `mcp_eris_stage_stage_ask` / `mcp_eris_stage_stage_state` để vấn đáp 2 chiều.

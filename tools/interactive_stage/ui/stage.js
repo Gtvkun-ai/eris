@@ -22,6 +22,27 @@
   const socraticStatus = document.getElementById('socraticStatus');
   const standbyOverlay = document.getElementById('standbyOverlay');
   const wakeBtn = document.getElementById('wakeBtn');
+  const studyBoard = document.getElementById('studyBoard');
+  const studyDocTitle = document.getElementById('studyDocTitle');
+  const goalSwitcher = document.getElementById('goalSwitcher');
+  const studyProgress = document.getElementById('studyProgress');
+  const spotlightBanner = document.getElementById('spotlightBanner');
+  const spotlightNoteText = document.getElementById('spotlightNoteText');
+  const workerStatusChip = document.getElementById('workerStatusChip');
+  const anchorList = document.getElementById('anchorList');
+  const notesCountTitle = document.getElementById('notesCountTitle');
+  const nextAnchorBtn = document.getElementById('nextAnchorBtn');
+  const exportNotesBtn = document.getElementById('exportNotesBtn');
+  const drillBox = document.getElementById('drillBox');
+  const drillQuestion = document.getElementById('drillQuestion');
+  const drillInput = document.getElementById('drillInput');
+  const drillFeedback = document.getElementById('drillFeedback');
+  const drillScoreBadge = document.getElementById('drillScoreBadge');
+  const submitDrillBtn = document.getElementById('submitDrillBtn');
+  const gapsSection = document.getElementById('gapsSection');
+  const gapsList = document.getElementById('gapsList');
+  const liveNotesList = document.getElementById('liveNotesList');
+  let lastSpotlightId = '';
 
   let appState = {
     revision: 0,
@@ -301,19 +322,180 @@
 
     if (appState.scene === 'custom_html') {
       sandboxFrame.hidden = false;
+      studyBoard.hidden = true;
       telemetryEl.innerHTML = '';
       if (appState.custom_html !== lastCustomHtml) {
         lastCustomHtml = appState.custom_html || '';
         sandboxFrame.srcdoc = lastCustomHtml;
       }
+    } else if (appState.scene === 'study_board') {
+      sandboxFrame.hidden = true;
+      studyBoard.hidden = false;
+      controlsDrawer.hidden = true;
+      telemetryEl.innerHTML = '';
+      renderStudyBoard(appState.study || null);
     } else {
       sandboxFrame.hidden = true;
+      studyBoard.hidden = true;
     }
 
     renderControls();
     renderPrompt();
     if (sceneChanged || (appState.scene === 'pendulum' && prevAngle !== appState.params?.angle_deg && !sim.draggingPendulum)) {
       resetSimulationState();
+    }
+  }
+
+  function renderStudyBoard(study) {
+    if (!study || !study.document) {
+      studyDocTitle.textContent = 'Chưa nạp tài liệu';
+      studyProgress.textContent = '0 / 0';
+      spotlightBanner.hidden = true;
+      anchorList.innerHTML = '<div class="note-card"><div class="note-body">Chưa có tài liệu nào được nạp. Hãy nhờ Eris gọi <code>study_load_doc</code> hoặc bấm nút bên trên.</div></div>';
+      liveNotesList.replaceChildren();
+      gapsSection.hidden = true;
+      drillBox.hidden = true;
+      return;
+    }
+    const doc = study.document;
+    const readSet = new Set(study.read_anchors || []);
+    const confusedSet = new Set(study.confused_anchors || []);
+    const activeId = study.active_anchor_id || '';
+
+    studyDocTitle.textContent = doc.title || 'Tài liệu học tập';
+    studyProgress.textContent = `${readSet.size} / ${doc.anchor_count || (doc.anchors || []).length}`;
+    workerStatusChip.textContent = `Worker: ${study.worker_status || 'idle'}`;
+    goalSwitcher.querySelectorAll('button').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.goal === study.goal_mode);
+    });
+
+    if (study.spotlight_note) {
+      spotlightBanner.hidden = false;
+      spotlightNoteText.textContent = study.spotlight_note;
+    } else {
+      spotlightBanner.hidden = true;
+    }
+
+    anchorList.replaceChildren();
+    let activeEl = null;
+    for (const a of doc.anchors || []) {
+      const row = document.createElement('div');
+      const isSpot = a.anchor_id === activeId;
+      row.className = `anchor-row kind-${a.kind || 'paragraph'}` +
+        (isSpot ? ' spotlight' : '') +
+        (readSet.has(a.anchor_id) ? ' is-read' : '') +
+        (confusedSet.has(a.anchor_id) ? ' is-confused' : '');
+      row.dataset.anchorId = a.anchor_id;
+
+      const meta = document.createElement('div');
+      meta.className = 'anchor-meta';
+      const statusLabel = readSet.has(a.anchor_id) ? '✓ Đã đọc' : confusedSet.has(a.anchor_id) ? '? Khó hiểu' : isSpot ? '● Eris đang chỉ' : '';
+      meta.textContent = `Tr.${a.page} · ${a.anchor_id}${statusLabel ? ' · ' + statusLabel : ''}`;
+
+      const text = document.createElement('div');
+      text.className = 'anchor-text';
+      text.textContent = a.text;
+
+      row.append(meta, text);
+      if (isSpot) {
+        activeEl = row;
+        const acts = document.createElement('div');
+        acts.className = 'anchor-actions';
+        const readBtn = document.createElement('button');
+        readBtn.type = 'button';
+        readBtn.className = 'mini-pill ok';
+        readBtn.textContent = '✓ Đã đọc dòng này';
+        readBtn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          fetch('/api/study/focus', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ anchor_id: a.anchor_id, status: 'read' }),
+          }).catch(() => {});
+        });
+        const confBtn = document.createElement('button');
+        confBtn.type = 'button';
+        confBtn.className = 'mini-pill warn';
+        confBtn.textContent = '? Khó hiểu';
+        confBtn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          fetch('/api/study/focus', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ anchor_id: a.anchor_id, status: 'confused' }),
+          }).catch(() => {});
+        });
+        acts.append(readBtn, confBtn);
+        row.appendChild(acts);
+      }
+
+      row.addEventListener('click', () => {
+        fetch('/api/study/focus', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ anchor_id: a.anchor_id, status: 'viewing' }),
+        }).catch(() => {});
+      });
+      anchorList.appendChild(row);
+    }
+
+    if (activeEl && activeId !== lastSpotlightId) {
+      lastSpotlightId = activeId;
+      requestAnimationFrame(() => activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+    }
+
+    // Active Drill
+    const drill = study.active_drill;
+    if (drill && drill.question) {
+      drillBox.hidden = false;
+      drillQuestion.textContent = drill.question;
+      if (drill.evaluation) {
+        drillScoreBadge.hidden = false;
+        drillScoreBadge.textContent = `${drill.evaluation.score} / ${drill.evaluation.max_score} đ`;
+        drillFeedback.textContent = drill.evaluation.feedback || '';
+      } else {
+        drillScoreBadge.hidden = true;
+        drillFeedback.textContent = drill.hint ? `Gợi ý: ${drill.hint}` : '';
+      }
+    } else {
+      drillBox.hidden = true;
+    }
+
+    // Knowledge Gaps
+    const gaps = (study.knowledge_gaps || []).filter(g => !g.resolved);
+    gapsList.replaceChildren();
+    if (gaps.length) {
+      gapsSection.hidden = false;
+      for (const g of gaps.slice(-4).reverse()) {
+        const div = document.createElement('div');
+        div.className = 'gap-item';
+        div.textContent = `⚠ ${g.mistake}`;
+        gapsList.appendChild(div);
+      }
+    } else {
+      gapsSection.hidden = true;
+    }
+
+    // Live Notes
+    const notes = study.live_notes || [];
+    notesCountTitle.textContent = `${notes.length} ghi chú`;
+    liveNotesList.replaceChildren();
+    for (const n of [...notes].reverse()) {
+      const card = document.createElement('article');
+      card.className = `note-card tag-${n.tag || 'summary'}`;
+      const head = document.createElement('div');
+      head.className = 'note-head';
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = n.title || 'Ghi chú';
+      const tagSpan = document.createElement('span');
+      tagSpan.className = 'note-tag';
+      tagSpan.textContent = String(n.tag || 'summary').toUpperCase();
+      head.append(titleSpan, tagSpan);
+      const body = document.createElement('div');
+      body.className = 'note-body';
+      body.textContent = n.content || '';
+      card.append(head, body);
+      liveNotesList.appendChild(card);
     }
   }
 
@@ -851,7 +1033,7 @@
     const rect = canvas.getBoundingClientRect();
     const w = rect.width, h = rect.height;
     ctx.clearRect(0, 0, w, h);
-    if (appState.scene !== 'custom_html') {
+    if (appState.scene !== 'custom_html' && appState.scene !== 'study_board') {
       drawGrid(w, h);
       if (appState.scene === 'pendulum') stepPendulum(dt, w, h);
       else if (appState.scene === 'projectile') stepProjectile(dt, w, h);
@@ -891,10 +1073,41 @@
   });
 
   window.addEventListener('keydown', e => {
-    if (e.code === 'Space' && document.activeElement?.tagName !== 'INPUT') {
+    if (e.code === 'Space' && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
       e.preventDefault();
       pauseBtn.click();
     }
+  });
+
+  goalSwitcher.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      fetch('/api/study/goal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goal_mode: btn.dataset.goal }),
+      }).catch(() => {});
+    });
+  });
+
+  nextAnchorBtn.addEventListener('click', () => {
+    fetch('/api/study/next', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+  });
+
+  submitDrillBtn.addEventListener('click', () => {
+    const answer = (drillInput.value || '').trim();
+    if (!answer) return;
+    submitDrillBtn.disabled = true;
+    drillFeedback.textContent = 'Worker đang chấm theo thang điểm…';
+    fetch('/api/study/drill_answer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answer }),
+    })
+      .finally(() => { submitDrillBtn.disabled = false; });
+  });
+
+  exportNotesBtn.addEventListener('click', () => {
+    window.open('/api/study/export', '_blank');
   });
 
   // Live SSE connection with automatic reconnect
