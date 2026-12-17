@@ -196,9 +196,11 @@ class StudyBlackboard:
         rubric: list[str] | None = None,
         anchor_id: str | None = None,
         hint: str = "",
+        activate_step: bool = True,
     ) -> dict[str, Any]:
         with self._lock:
-            self._state["step"] = "drill"
+            if activate_step:
+                self._state["step"] = "drill"
             self._state["active_drill"] = {
                 "drill_id": f"drill_{uuid.uuid4().hex[:6]}",
                 "anchor_id": anchor_id or self._state.get("active_anchor_id", ""),

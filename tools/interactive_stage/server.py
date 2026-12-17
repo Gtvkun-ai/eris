@@ -29,10 +29,12 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from runtime.study_orchestrator import (  # noqa: E402
+    MultiSourceSynthesizer,
     StudyBlackboard,
     StudyConductor,
     StudyWorkerPipeline,
     ingest_document,
+    split_raw_sources,
 )
 
 SAMPLE_STUDY_DOC = WORKSPACE_ROOT / "data" / "study_samples" / "pldc_sample.md"
@@ -267,6 +269,30 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         ),
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "study_synthesize_sources",
+        "description": (
+            "Đọc nhiều nguồn cùng lúc (URL mở, file PDF/DOCX/MD/TXT local, hoặc ghi chú), "
+            "kiểm chứng độ tin cậy từng nguồn và chạy tổng hợp 2 nhịp (Gemini Worker) thành 1 bài báo cáo nén "
+            "có trích dẫn [1]..[n] nạp thẳng vào Study Board."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string", "description": "Chủ đề hoặc câu hỏi cần thông tư tưởng."},
+                "sources": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Danh sách URL, đường dẫn file local, hoặc đoạn ghi chú.",
+                },
+                "goal_mode": {
+                    "type": "string",
+                    "enum": ["deep_mastery", "exam_cram", "quick_drill"],
+                },
+            },
+            "required": ["topic", "sources"],
+        },
+    },
 ]
 
 
@@ -301,6 +327,7 @@ class StageHub:
         )
         self.conductor = StudyConductor(self.blackboard)
         self.worker = StudyWorkerPipeline(self.blackboard)
+        self.synthesizer = MultiSourceSynthesizer(self.blackboard)
 
     def _on_study_change(self, study_snap: dict[str, Any]) -> None:
         with self._lock:
@@ -719,6 +746,36 @@ def _make_handler(hub: StageHub) -> type[BaseHTTPRequestHandler]:
                 hub.worker.evaluate_drill_async(ans, use_llm=True)
                 self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "status": "grading"})
                 return
+            if path == "/api/study/synthesize":
+                topic = str(payload.get("topic") or "Tổng hợp đa nguồn").strip()
+                goal_mode = str(payload.get("goal_mode") or "deep_mastery")
+                raw_sources: list[Any] = []
+                if isinstance(payload.get("sources"), list):
+                    raw_sources.extend(payload["sources"])
+                if isinstance(payload.get("sources_text"), str):
+                    raw_sources.extend(split_raw_sources(payload["sources_text"]))
+                if isinstance(payload.get("files"), list):
+                    for f in payload["files"]:
+                        if isinstance(f, dict) and f.get("content"):
+                            raw_sources.append({"name": str(f.get("name") or "file"), "content": str(f.get("content"))})
+                if not raw_sources:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "no_sources"})
+                    return
+                use_llm = os.getenv("ERIS_STAGE_OFFLINE_WORKER", "").strip() not in {"1", "true", "yes"}
+                hub.open_study_board(title=f"Đang tổng hợp · {topic}")
+
+                def _run_synth() -> None:
+                    hub.synthesizer.synthesize_into_blackboard(
+                        topic=topic,
+                        raw_sources=raw_sources,
+                        goal_mode=goal_mode,
+                        use_llm=use_llm,
+                    )
+                    hub.open_study_board(title=f"Tổng hợp · {topic}")
+
+                threading.Thread(target=_run_synth, daemon=True).start()
+                self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "status": "synthesizing", "source_count": len(raw_sources)})
+                return
             if path == "/api/hide":
                 snap = hub.hide()
                 self._send_json(HTTPStatus.OK, {"ok": True, "revision": snap["revision"]})
@@ -843,6 +900,21 @@ def dispatch_tool_call(hub: StageHub, name: str, arguments: dict[str, Any]) -> s
         return json.dumps({"ok": True, "live_notes_count": len(hub.blackboard.snapshot().get("live_notes") or [])}, ensure_ascii=False)
     if name == "study_brief":
         return json.dumps(hub.conductor.build_voice_brief(), ensure_ascii=False)
+    if name == "study_synthesize_sources":
+        topic = str(args.get("topic") or "Tổng hợp đa nguồn")
+        raw_sources = args.get("sources") if isinstance(args.get("sources"), list) else []
+        goal_mode = str(args.get("goal_mode") or "deep_mastery")
+        use_llm = os.getenv("ERIS_STAGE_OFFLINE_WORKER", "").strip() not in {"1", "true", "yes"}
+        res = hub.synthesizer.synthesize_into_blackboard(
+            topic=topic,
+            raw_sources=raw_sources,
+            goal_mode=goal_mode,
+            use_llm=use_llm,
+        )
+        hub.open_study_board(title=f"Tổng hợp · {topic}")
+        res["url"] = hub.url
+        res["brief"] = hub.conductor.build_voice_brief()
+        return json.dumps(res, ensure_ascii=False)
     raise ValueError(f"Unknown stage tool: {name}")
 
 

@@ -759,3 +759,77 @@ html, body {
 @media (max-width: 860px) {
   .study-board { grid-template-columns: 1fr; }
 }
+
+/* --- MULTI-SOURCE INGEST MODAL --- */
+.ingest-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(4, 7, 15, 0.78);
+  backdrop-filter: blur(14px);
+  z-index: 30;
+}
+
+.ingest-modal {
+  width: min(640px, 100%);
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: var(--glass-strong);
+  border: 1px solid var(--border-glow);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.ingest-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ingest-head h2 { margin: 3px 0 0; font-size: 16px; }
+
+.ingest-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ingest-field input, .ingest-field textarea, .ingest-row select {
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(6, 9, 19, 0.9);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 9px 11px;
+  outline: none;
+}
+
+.ingest-field textarea { font-family: var(--mono); font-size: 11.8px; resize: vertical; }
+.ingest-field input:focus, .ingest-field textarea:focus { border-color: var(--cyan); }
+
+.ingest-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ingest-file-status { font-size: 11.5px; color: var(--muted); flex: 1; }
+
+.ingest-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.ingest-hint { font-size: 11.5px; color: var(--muted); line-height: 1.4; }

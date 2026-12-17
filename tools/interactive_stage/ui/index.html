@@ -48,6 +48,7 @@
               <button type="button" data-goal="deep_mastery">Hiểu sâu</button>
               <button type="button" data-goal="quick_drill">Ôn nhanh</button>
             </div>
+            <button type="button" class="mini-pill accent" id="openIngestBtn" title="Nạp nhiều URL, file PDF/DOCX/MD hoặc ghi chú để tổng hợp">+ Nạp nguồn</button>
             <span class="progress-badge" id="studyProgress">0 / 0</span>
           </div>
           <div class="spotlight-banner" id="spotlightBanner" hidden>
@@ -122,6 +123,44 @@
           <p>Bảng tương tác sẽ tự động sáng lên khi Eris minh họa Toán hoặc Vật lý.</p>
           <button type="button" class="wake-btn" id="wakeBtn">Mở lại mô phỏng</button>
         </div>
+      </div>
+
+      <div class="ingest-overlay" id="ingestOverlay" hidden>
+        <form class="ingest-modal" id="ingestForm">
+          <div class="ingest-head">
+            <div>
+              <span class="pane-kicker">MULTI-SOURCE SYNTHESIZER</span>
+              <h2>Nạp đa nguồn & Nén thông tư tưởng</h2>
+            </div>
+            <button type="button" class="hud-btn" id="closeIngestBtn" aria-label="Đóng">×</button>
+          </div>
+
+          <label class="ingest-field">
+            <span>Chủ đề / Câu hỏi muốn làm rõ</span>
+            <input type="text" id="ingestTopic" placeholder="VD: Dùng AI và laptop trong lớp học đại học" required />
+          </label>
+
+          <label class="ingest-field">
+            <span>Dán danh sách URL, đường dẫn file local (.pdf, .docx, .md), hoặc ghi chú (ngăn bằng dòng mới hoặc ---)</span>
+            <textarea id="ingestSources" rows="6" placeholder="https://www.law.uchicago.edu/news/ai-strategy-statement&#10;https://pubmed.ncbi.nlm.nih.gov/33539228/&#10;C:\Users\...\tai_lieu.pdf"></textarea>
+          </label>
+
+          <div class="ingest-row">
+            <label class="mini-pill" for="ingestFilePicker" style="cursor:pointer">+ Chọn file .md / .txt</label>
+            <input type="file" id="ingestFilePicker" accept=".md,.txt,.markdown,text/*" multiple hidden />
+            <span class="ingest-file-status" id="ingestFileStatus">Chưa chọn file thêm</span>
+            <select id="ingestGoal" aria-label="Chế độ nén">
+              <option value="deep_mastery">Thông tư tưởng (Đa nguồn)</option>
+              <option value="exam_cram">Thi gấp (Khung ăn điểm)</option>
+              <option value="quick_drill">Ôn nhanh (Bẫy & Câu hỏi)</option>
+            </select>
+          </div>
+
+          <div class="ingest-actions">
+            <span class="ingest-hint" id="ingestHint">Worker sẽ đọc nguồn, tự cảnh báo trang bị paywall và nạp báo cáo nén lên Spotlight.</span>
+            <button type="submit" class="wake-btn" id="ingestSubmitBtn">Nghiền & Dựng bài nén</button>
+          </div>
+        </form>
       </div>
     </main>
   </div>

@@ -42,6 +42,18 @@
   const gapsSection = document.getElementById('gapsSection');
   const gapsList = document.getElementById('gapsList');
   const liveNotesList = document.getElementById('liveNotesList');
+  const openIngestBtn = document.getElementById('openIngestBtn');
+  const ingestOverlay = document.getElementById('ingestOverlay');
+  const closeIngestBtn = document.getElementById('closeIngestBtn');
+  const ingestForm = document.getElementById('ingestForm');
+  const ingestTopic = document.getElementById('ingestTopic');
+  const ingestSources = document.getElementById('ingestSources');
+  const ingestFilePicker = document.getElementById('ingestFilePicker');
+  const ingestFileStatus = document.getElementById('ingestFileStatus');
+  const ingestGoal = document.getElementById('ingestGoal');
+  const ingestHint = document.getElementById('ingestHint');
+  const ingestSubmitBtn = document.getElementById('ingestSubmitBtn');
+  let uploadedFiles = [];
   let lastSpotlightId = '';
 
   let appState = {
@@ -1108,6 +1120,63 @@
 
   exportNotesBtn.addEventListener('click', () => {
     window.open('/api/study/export', '_blank');
+  });
+
+  openIngestBtn.addEventListener('click', () => {
+    ingestOverlay.hidden = false;
+    ingestTopic.focus();
+  });
+
+  closeIngestBtn.addEventListener('click', () => {
+    ingestOverlay.hidden = true;
+  });
+
+  ingestFilePicker.addEventListener('change', async () => {
+    uploadedFiles = [];
+    const list = Array.from(ingestFilePicker.files || []).slice(0, 8);
+    for (const file of list) {
+      try {
+        const text = await file.text();
+        uploadedFiles.push({ name: file.name, content: text.slice(0, 18000) });
+      } catch {}
+    }
+    ingestFileStatus.textContent = uploadedFiles.length
+      ? `Đã chọn ${uploadedFiles.length} file: ${uploadedFiles.map(f => f.name).join(', ')}`
+      : 'Chưa chọn file thêm';
+  });
+
+  ingestForm.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const topic = (ingestTopic.value || '').trim();
+    const sourcesText = (ingestSources.value || '').trim();
+    if (!sourcesText && !uploadedFiles.length) {
+      ingestHint.textContent = 'Hãy dán ít nhất 1 URL / đường dẫn file / ghi chú hoặc chọn file từ máy.';
+      return;
+    }
+    ingestSubmitBtn.disabled = true;
+    ingestHint.textContent = 'Đang gửi sang Worker tổng hợp đa nguồn…';
+    try {
+      const resp = await fetch('/api/study/synthesize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic: topic || 'Tổng hợp đa nguồn',
+          sources_text: sourcesText,
+          files: uploadedFiles,
+          goal_mode: ingestGoal.value || 'deep_mastery',
+        }),
+      });
+      if (!resp.ok) throw new Error('failed');
+      ingestOverlay.hidden = true;
+      uploadedFiles = [];
+      ingestFilePicker.value = '';
+      ingestFileStatus.textContent = 'Chưa chọn file thêm';
+      ingestHint.textContent = 'Worker sẽ đọc nguồn, tự cảnh báo trang bị paywall và nạp báo cáo nén lên Spotlight.';
+    } catch {
+      ingestHint.textContent = 'Chưa gửi được — kiểm tra server đang chạy.';
+    } finally {
+      ingestSubmitBtn.disabled = false;
+    }
   });
 
   // Live SSE connection with automatic reconnect
