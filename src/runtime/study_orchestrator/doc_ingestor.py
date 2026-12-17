@@ -78,17 +78,152 @@ def _classify_line(raw: str) -> tuple[str, str]:
     return "paragraph", line
 
 
-def _extract_pages_from_pdf(path: Path) -> list[tuple[int, str]]:
+_CHAPTER_RE = re.compile(
+    r"^(?:CHAPTER|CHƯƠNG|PHẦN|MODULE|UNIT)\s+(\d+)\s*[:.\-–]?\s*(.*)$",
+    re.IGNORECASE,
+)
+
+
+def _extract_pages_from_pdf(
+    path: Path,
+    *,
+    start_page: int | None = None,
+    end_page: int | None = None,
+) -> tuple[int, list[tuple[int, str]]]:
     try:
         from pypdf import PdfReader
     except ImportError as exc:
         raise RuntimeError("pypdf is required to ingest PDF files") from exc
     reader = PdfReader(str(path))
+    total = len(reader.pages)
+    lo = max(1, int(start_page or 1))
+    hi = min(total, int(end_page or total))
     pages: list[tuple[int, str]] = []
-    for idx, page in enumerate(reader.pages, start=1):
-        txt = page.extract_text() or ""
+    for idx in range(lo, hi + 1):
+        txt = reader.pages[idx - 1].extract_text() or ""
         pages.append((idx, txt))
-    return pages
+    return total, pages
+
+
+def scan_document_structure(path_or_text: str | Path, *, title: str | None = None) -> dict[str, Any]:
+    """Fast structural scan of a thick PDF/DOCX/MD file -> chapters with exact body page ranges.
+
+    Handles books that have both a Table of Contents (early pages) and actual chapter starts
+    (later pages), picking the body start page while capturing full chapter titles and sample questions.
+    """
+    p = Path(str(path_or_text))
+    is_file = not isinstance(path_or_text, str) or (len(str(path_or_text)) < 260 and "\n" not in str(path_or_text) and p.is_file())
+    if not is_file:
+        doc = ingest_document(path_or_text, title=title, max_anchors=200)
+        chapters = [
+            {"number": i + 1, "title": t["section"], "start_page": t["page"], "end_page": t["page"], "sample_topics": []}
+            for i, t in enumerate(doc.toc[:20])
+        ]
+        return {
+            "title": doc.title,
+            "source_path": "",
+            "total_pages": doc.total_pages,
+            "chapters": chapters,
+            "filename_chapter_hints": [],
+        }
+
+    resolved = p.resolve()
+    doc_title = title or resolved.stem.replace("_", " ").replace("-", " ").strip()
+    suffix = resolved.suffix.lower()
+
+    # Extract chapter hints embedded in filename (e.g., `2023_Ch6_7_8_10_...`)
+    hint_nums: list[int] = []
+    m_hint = re.search(r"(?:ch|chapter|chuong)[_\-\s]*(\d+(?:[_\-\s]+\d+)*)", resolved.stem, re.IGNORECASE)
+    if m_hint:
+        hint_nums = [int(x) for x in re.findall(r"\d+", m_hint.group(1))]
+
+    if suffix != ".pdf":
+        doc = ingest_document(resolved, title=doc_title, max_anchors=260)
+        chapters = [
+            {"number": i + 1, "title": t["section"], "start_page": t["page"], "end_page": t["page"], "sample_topics": []}
+            for i, t in enumerate(doc.toc[:24])
+        ]
+        return {
+            "title": doc_title,
+            "source_path": str(resolved),
+            "total_pages": doc.total_pages,
+            "chapters": chapters,
+            "filename_chapter_hints": hint_nums,
+        }
+
+    total_pages, all_pages = _extract_pages_from_pdf(resolved)
+    # Track occurrences of CHAPTER N across pages (TOC vs Body)
+    toc_titles: dict[int, str] = {}
+    body_starts: dict[int, tuple[int, str, list[str]]] = {}
+    toc_topics: dict[int, list[str]] = {}
+    active_toc_ch: int | None = None
+
+    for page_no, txt in all_pages:
+        lines = [ln.strip() for ln in txt.replace("\r\n", "\n").splitlines() if ln.strip()]
+        for i, ln in enumerate(lines):
+            m = _CHAPTER_RE.match(ln)
+            if m:
+                ch_num = int(m.group(1))
+                rest = m.group(2).strip()
+                # If title wrapped to next line (common in PDFs), stitch short uppercase continuation
+                if (not rest or len(rest) < 28) and i + 1 < len(lines):
+                    nxt = lines[i + 1]
+                    if len(nxt) <= 50 and not _CHAPTER_RE.match(nxt) and "?" not in nxt:
+                        rest = (rest + " " + nxt).strip()
+                ch_title = rest or f"Chapter {ch_num}"
+                is_early_toc = page_no <= max(20, int(total_pages * 0.08)) and (ch_num in toc_titles or len(lines) > 12)
+                if ch_num not in toc_titles and page_no <= max(22, int(total_pages * 0.09)):
+                    toc_titles[ch_num] = ch_title
+                    active_toc_ch = ch_num
+                elif not is_early_toc or ch_num in toc_titles:
+                    if ch_num not in body_starts:
+                        # Prefer the richer title from TOC if body title was truncated
+                        best_title = toc_titles.get(ch_num, ch_title)
+                        if len(ch_title) > len(best_title):
+                            best_title = ch_title
+                        body_starts[ch_num] = (page_no, best_title, [])
+                continue
+
+            # Collect sample question lines while scanning TOC pages
+            if active_toc_ch is not None and page_no <= max(22, int(total_pages * 0.09)):
+                if "?" in ln and 14 <= len(ln) <= 115:
+                    lst = toc_topics.setdefault(active_toc_ch, [])
+                    if len(lst) < 8:
+                        lst.append(ln)
+
+    # Merge TOC & Body starts into clean chapter ranges
+    ordered_nums = sorted(set(body_starts.keys()) | set(toc_titles.keys()))
+    chapters_out: list[dict[str, Any]] = []
+    for idx, num in enumerate(ordered_nums):
+        if num in body_starts:
+            start_pg, ch_title, _ = body_starts[num]
+        else:
+            start_pg = 1
+            ch_title = toc_titles.get(num, f"Chapter {num}")
+        next_start = total_pages + 1
+        for nxt_num in ordered_nums[idx + 1 :]:
+            if nxt_num in body_starts and body_starts[nxt_num][0] >= start_pg:
+                next_start = body_starts[nxt_num][0]
+                break
+        end_pg = max(start_pg, next_start - 1)
+        chapters_out.append(
+            {
+                "number": num,
+                "title": ch_title,
+                "start_page": start_pg,
+                "end_page": end_pg,
+                "page_count": end_pg - start_pg + 1,
+                "sample_topics": toc_topics.get(num, [])[:6],
+            }
+        )
+
+    return {
+        "title": doc_title,
+        "source_path": str(resolved),
+        "total_pages": total_pages,
+        "chapters": chapters_out,
+        "filename_chapter_hints": hint_nums,
+    }
 
 
 def _extract_pages_from_docx(path: Path) -> list[tuple[int, str]]:
@@ -106,11 +241,19 @@ def _extract_pages_from_docx(path: Path) -> list[tuple[int, str]]:
     return [(1, "\n".join(lines))]
 
 
-def ingest_document(path_or_text: str | Path, *, title: str | None = None, max_anchors: int = 260) -> IngestedDocument:
+def ingest_document(
+    path_or_text: str | Path,
+    *,
+    title: str | None = None,
+    max_anchors: int = 260,
+    start_page: int | None = None,
+    end_page: int | None = None,
+) -> IngestedDocument:
     """Ingest a file (.md, .txt, .pdf, .docx) or raw markdown text into line-level DocAnchors."""
     source_path = ""
     doc_title = title or "Tài liệu học tập"
     pages: list[tuple[int, str]] = []
+    total_pages = 1
 
     p = Path(str(path_or_text))
     if not isinstance(path_or_text, str) or (len(str(path_or_text)) < 260 and "\n" not in str(path_or_text) and p.is_file()):
@@ -119,13 +262,16 @@ def ingest_document(path_or_text: str | Path, *, title: str | None = None, max_a
         doc_title = title or resolved.stem.replace("_", " ").replace("-", " ").strip()
         suffix = resolved.suffix.lower()
         if suffix == ".pdf":
-            pages = _extract_pages_from_pdf(resolved)
+            total_pages, pages = _extract_pages_from_pdf(resolved, start_page=start_page, end_page=end_page)
         elif suffix == ".docx":
             pages = _extract_pages_from_docx(resolved)
+            total_pages = len(pages)
         else:
             pages = [(1, resolved.read_text(encoding="utf-8", errors="replace"))]
+            total_pages = 1
     else:
         pages = [(1, str(path_or_text))]
+        total_pages = 1
 
     anchors: list[DocAnchor] = []
     toc: list[dict[str, Any]] = []
@@ -165,7 +311,7 @@ def ingest_document(path_or_text: str | Path, *, title: str | None = None, max_a
         doc_id=doc_id,
         title=doc_title,
         source_path=source_path,
-        total_pages=max(1, len(pages)),
+        total_pages=max(1, total_pages),
         anchors=anchors,
         toc=toc[:40],
     )

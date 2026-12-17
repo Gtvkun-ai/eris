@@ -1,19 +1,25 @@
 ---
 name: interactive-stage
-description: Bật bảng mô phỏng Toán/Vật lý thời gian thực và bảng Học cùng Eris (Document Spotlight + Sổ tay sống + Ép ráp tay chấm điểm hậu trường qua MCP).
+description: Điều phối Nhịp Đôi Non-Blocking (Học tài liệu dày 3 tầng 10/20/70 + Sổ tay sống .md + Rolling Prefetch) và Mô phỏng Toán/Vật lý 60fps qua MCP.
 ---
-# Quy trình điều phối Eris Interactive Stage & Study Orchestrator
+# Quy trình Điều phối Sư phạm & Nhịp Đôi (Eris Interactive Stage)
 
-## A. Chế độ Học cùng Eris (Study Board — Tài liệu, Ôn thi, Giảng từng dòng)
-1. **Nạp & băm tài liệu:** Gọi `mcp_eris_stage_study_load_doc(path_or_text=..., goal_mode="exam_cram"|"deep_mastery"|"quick_drill")`.
-   - Worker hậu trường (Gemini) sẽ tự băm tài liệu, lập lộ trình và rút gọn Sổ tay sống theo đúng mục tiêu mà không làm khựng giọng nói của Eris.
-2. **Kiểm tra người dùng đọc đúng dòng chưa:** Gọi `mcp_eris_stage_study_brief()` (gói < 2.4 KB, an toàn cho DeepSeek).
-   - Luôn đọc trường `reading_state` và `directive`:
-     - `not_read_yet` / `looking_wrong_line`: nhắc người học nhìn đúng dòng đang phát sáng và bấm **✓ Đã đọc** trước khi giảng.
-     - `user_confused`: giải thích lại dòng đó bằng ví dụ đời thường ngắn gọn.
-     - `read_confirmed`: chốt ngắn 2–3 câu rồi gọi `mcp_eris_stage_study_drill` để ép ráp tay ngay.
-3. **Chiếu dòng mới & Vá sổ tay sống:** Dùng `mcp_eris_stage_study_spotlight(anchor_id=..., note=...)` để lật sang dòng kế tiếp và `mcp_eris_stage_study_patch_note` khi phát hiện bẫy điểm mới.
+## A. Tài liệu dày (PDF 100–400 trang, giáo trình, interview guide)
+1. **Phát job nền tức thì (KHÔNG block cuộc trò chuyện):**
+   - Gọi `mcp_eris_stage_study_dispatch_triage(path_or_text=...)` — trả về ngay trong < 50ms.
+   - Trong lúc Worker chạy nền quét mục lục, phân 3 tầng và tạo file `.md` sổ tay thật, **Eris nói chuyện ngay lập tức** để hạ nhiệt độ ngợp và hỏi han chân thật (mục đích, thời gian, nền tảng hiện tại, mức năng lượng).
+2. **Chốt Hợp đồng học (Learning Contract):**
+   - Lưu nhu cầu thật của người học bằng `mcp_eris_stage_study_update_contract(purpose=..., deadline=..., prior_level=..., energy=..., focus_chapters=[...])`.
+3. **Dạy theo 3 tầng (không ép `if/else`):**
+   - **10% Lõi bản chất:** Giải thích theo *Cơn đau thực tế → Lời giải*, thăm dò tự nhiên như bạn đồng hành.
+   - **20% Bản đồ kết nối:** Chiếu bảng/sơ đồ lên Stage (`study_board` hoặc `stage_show`), lời nói chỉ 1–2 câu dẫn ngắn.
+   - **70% Chi tiết tra cứu:** Trấn an người học **đừng cố nhớ**, đã có sẵn số trang trong file `.md` sổ tay sống.
+4. **Rolling Prefetch (Chuyển nhịp 0ms):**
+   - Khi đang đi qua hoặc vừa thông 1 cục lõi, gọi `mcp_eris_stage_study_progress_topic(topic_id=..., status="discussing"|"understood", user_own_words=...)` để vừa ghi cách hiểu của bạn vào file `.md`, vừa tự động đọc sẵn cục lõi kế tiếp ở nền.
 
-## B. Chế độ Mô phỏng Toán / Vật lý (Simulation Stage)
-1. Gọi `mcp_eris_stage_stage_show` với `pendulum`, `projectile`, `wave`, `function_plot` hoặc `custom_html`.
-2. Dùng `mcp_eris_stage_stage_update` để đổi tham số realtime trong lúc Eris đang giảng, và `mcp_eris_stage_stage_ask` / `mcp_eris_stage_stage_state` để vấn đáp 2 chiều.
+## B. Tổng hợp đa nguồn & Clipboard Zero-Click
+- Nhiều URL / PDF / ghi chú: gọi `mcp_eris_stage_study_synthesize_sources`.
+- User bảo *"xem cái tôi vừa copy"*: gọi `mcp_eris_stage_study_from_clipboard`.
+
+## C. Mô phỏng Toán / Vật lý & Đồng bộ giọng nói (`stage_cues`)
+- Dùng `mcp_eris_stage_stage_show` (`pendulum`, `projectile`, `wave`, `function_plot`, `custom_html`) + kẹp `stage_cues` trong `kind="move"` để hình ảnh đổi đúng nhịp câu nói.

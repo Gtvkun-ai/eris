@@ -42,6 +42,10 @@
   const gapsSection = document.getElementById('gapsSection');
   const gapsList = document.getElementById('gapsList');
   const liveNotesList = document.getElementById('liveNotesList');
+  const coreTierStrip = document.getElementById('coreTierStrip');
+  const coreCardsList = document.getElementById('coreCardsList');
+  const refCountTag = document.getElementById('refCountTag');
+  const notebookPathBar = document.getElementById('notebookPathBar');
   const openIngestBtn = document.getElementById('openIngestBtn');
   const ingestOverlay = document.getElementById('ingestOverlay');
   const closeIngestBtn = document.getElementById('closeIngestBtn');
@@ -53,6 +57,14 @@
   const ingestGoal = document.getElementById('ingestGoal');
   const ingestHint = document.getElementById('ingestHint');
   const ingestSubmitBtn = document.getElementById('ingestSubmitBtn');
+  const openNotebookViewBtn = document.getElementById('openNotebookViewBtn');
+  const notebookView = document.getElementById('notebookView');
+  const nbPathLabel = document.getElementById('nbPathLabel');
+  const nbArticle = document.getElementById('nbArticle');
+  const nbBackToStudyBtn = document.getElementById('nbBackToStudyBtn');
+  const nbPrintBtn = document.getElementById('nbPrintBtn');
+  const nbDownloadBtn = document.getElementById('nbDownloadBtn');
+  let notebookMode = false;
   let uploadedFiles = [];
   let lastSpotlightId = '';
 
@@ -329,12 +341,21 @@
     standbyOverlay.hidden = appState.visible !== false;
 
     document.querySelectorAll('.scene-pills .pill').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.scene === appState.scene);
+      const target = notebookMode ? 'notebook_view' : appState.scene;
+      btn.classList.toggle('active', btn.dataset.scene === target);
     });
 
-    if (appState.scene === 'custom_html') {
+    if (notebookMode) {
+      sandboxFrame.hidden = true;
+      studyBoard.hidden = true;
+      notebookView.hidden = false;
+      controlsDrawer.hidden = true;
+      telemetryEl.innerHTML = '';
+      refreshNotebookView();
+    } else if (appState.scene === 'custom_html') {
       sandboxFrame.hidden = false;
       studyBoard.hidden = true;
+      notebookView.hidden = true;
       telemetryEl.innerHTML = '';
       if (appState.custom_html !== lastCustomHtml) {
         lastCustomHtml = appState.custom_html || '';
@@ -343,12 +364,14 @@
     } else if (appState.scene === 'study_board') {
       sandboxFrame.hidden = true;
       studyBoard.hidden = false;
+      notebookView.hidden = true;
       controlsDrawer.hidden = true;
       telemetryEl.innerHTML = '';
       renderStudyBoard(appState.study || null);
     } else {
       sandboxFrame.hidden = true;
       studyBoard.hidden = true;
+      notebookView.hidden = true;
     }
 
     renderControls();
@@ -376,10 +399,41 @@
 
     studyDocTitle.textContent = doc.title || 'Tài liệu học tập';
     studyProgress.textContent = `${readSet.size} / ${doc.anchor_count || (doc.anchors || []).length}`;
-    workerStatusChip.textContent = `Worker: ${study.worker_status || 'idle'}`;
+    workerStatusChip.textContent = study.worker_job_label
+      ? `Worker: ${study.worker_job_label}`
+      : `Worker: ${study.worker_status || 'idle'}`;
     goalSwitcher.querySelectorAll('button').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.goal === study.goal_mode);
     });
+
+    // 3-Tier Knowledge Map strip
+    const kmap = study.knowledge_map || {};
+    const core10 = kmap.core_10 || [];
+    const ref70 = kmap.reference_70 || [];
+    if (core10.length) {
+      coreTierStrip.hidden = false;
+      refCountTag.textContent = ref70.length ? `· ${ref70.length} mục tra cứu trong .md` : '';
+      coreCardsList.replaceChildren();
+      for (const c of core10) {
+        const div = document.createElement('div');
+        div.className = `core-pill st-${c.status || 'pending'}`;
+        const icon = c.status === 'understood' ? '✓' : c.status === 'discussing' ? '●' : '○';
+        const left = document.createElement('span');
+        left.textContent = `${icon} ${c.title}`;
+        const right = document.createElement('small');
+        right.textContent = c.pages ? `Tr.${c.pages}` : '';
+        div.append(left, right);
+        coreCardsList.appendChild(div);
+      }
+      if (study.notebook_path) {
+        notebookPathBar.hidden = false;
+        notebookPathBar.textContent = `📓 Sổ tay sống: ${study.notebook_path}`;
+      } else {
+        notebookPathBar.hidden = true;
+      }
+    } else {
+      coreTierStrip.hidden = true;
+    }
 
     if (study.spotlight_note) {
       spotlightBanner.hidden = false;
@@ -1056,9 +1110,82 @@
   }
   requestAnimationFrame(frame);
 
+  function escapeHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function renderInlineMd(text) {
+    return String(text ?? '').split(/(`[^`\n]+`)/g).map(part => {
+      if (part.startsWith('`') && part.endsWith('`')) return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
+      let s = escapeHtml(part);
+      s = s.replace(/\[(TRAP|RULE|GAP_FIX|SUMMARY)\]/g, (_, t) => `<span class="nb-badge ${t.toLowerCase()}">${t}</span>`);
+      s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>');
+      s = s.replace(/(?<!_)_([^_\n]+)_(?!_)/g, '<em>$1</em>');
+      return s;
+    }).join('');
+  }
+
+  function renderNotebookMarkdown(md) {
+    const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const ln = lines[i].trim();
+      if (!ln) { i++; continue; }
+      const h = /^(#{1,3})\s+(.+)$/.exec(ln);
+      if (h) {
+        out.push(`<h${h[1].length}>${renderInlineMd(h[2])}</h${h[1].length}>`);
+        i++; continue;
+      }
+      if (ln.startsWith('>')) {
+        const q = [];
+        while (i < lines.length && lines[i].trim().startsWith('>')) q.push(lines[i++].trim().replace(/^>\s?/, ''));
+        out.push(`<blockquote>${renderInlineMd(q.join(' '))}</blockquote>`);
+        continue;
+      }
+      if (ln.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:\-|]+\|/.test(lines[i + 1])) {
+        const splitRow = r => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(x => x.trim());
+        const headers = splitRow(ln);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].includes('|')) rows.push(splitRow(lines[i++]));
+        const thead = '<thead><tr>' + headers.map(c => `<th>${renderInlineMd(c)}</th>`).join('') + '</tr></thead>';
+        const tbody = '<tbody>' + rows.map(r => '<tr>' + headers.map((_, idx) => `<td>${renderInlineMd(r[idx] || '')}</td>`).join('') + '</tr>').join('') + '</tbody>';
+        out.push(`<div class="nb-table-wrap"><table>${thead}${tbody}</table></div>`);
+        continue;
+      }
+      if (/^[-*]\s+/.test(ln)) {
+        const items = [];
+        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) items.push(lines[i++].trim().replace(/^[-*]\s+/, ''));
+        out.push('<ul>' + items.map(it => `<li>${renderInlineMd(it)}</li>`).join('') + '</ul>');
+        continue;
+      }
+      out.push(`<p>${renderInlineMd(ln)}</p>`);
+      i++;
+    }
+    return out.join('\n');
+  }
+
+  async function refreshNotebookView() {
+    try {
+      const resp = await fetch('/api/study/notebook', { cache: 'no-store' });
+      const data = await resp.json();
+      nbPathLabel.textContent = data.path || 'Sổ tay sống tự cập nhật theo thời gian thực';
+      nbArticle.innerHTML = renderNotebookMarkdown(data.markdown || '');
+    } catch {}
+  }
+
   // UI controls
   document.querySelectorAll('.scene-pills .pill').forEach(btn => {
     btn.addEventListener('click', () => {
+      if (btn.dataset.scene === 'notebook_view') {
+        notebookMode = true;
+        lastAppliedRevision = -1;
+        applyState({ ...appState, revision: (appState.revision || 0) + 0.001 });
+        return;
+      }
+      notebookMode = false;
       fetch('/api/demo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1066,6 +1193,19 @@
       }).catch(() => {});
     });
   });
+
+  openNotebookViewBtn?.addEventListener('click', () => {
+    notebookMode = true;
+    applyState({ ...appState, revision: (appState.revision || 0) + 0.001 });
+  });
+
+  nbBackToStudyBtn?.addEventListener('click', () => {
+    notebookMode = false;
+    applyState({ ...appState, revision: (appState.revision || 0) + 0.001 });
+  });
+
+  nbPrintBtn?.addEventListener('click', () => window.print());
+  nbDownloadBtn?.addEventListener('click', () => window.open('/api/study/export', '_blank'));
 
   pauseBtn.addEventListener('click', () => {
     paused = !paused;

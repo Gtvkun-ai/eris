@@ -19,6 +19,7 @@
 
       <nav class="scene-pills" aria-label="Chuyển mô phỏng nhanh">
         <button type="button" class="pill" data-scene="study_board">Học cùng Eris</button>
+        <button type="button" class="pill" data-scene="notebook_view">Sổ tay .md</button>
         <button type="button" class="pill" data-scene="pendulum">Con lắc</button>
         <button type="button" class="pill" data-scene="projectile">Ném xiên</button>
         <button type="button" class="pill" data-scene="wave">Sóng</button>
@@ -66,9 +67,16 @@
               <strong id="notesCountTitle">0 ghi chú</strong>
             </div>
             <div class="notes-actions">
+              <button type="button" class="mini-pill" id="openNotebookViewBtn" title="Xem Sổ tay .md định dạng đẹp">📓 Đọc đẹp</button>
               <button type="button" class="mini-pill" id="nextAnchorBtn" title="Chuyển tới dòng kế tiếp trong lộ trình">Dòng tiếp →</button>
               <button type="button" class="mini-pill accent" id="exportNotesBtn" title="Tải xuống file Markdown">↓ .md</button>
             </div>
+          </div>
+
+          <div class="core-tier-strip" id="coreTierStrip" hidden>
+            <div class="sub-kicker">TẦNG LÕI 10% (CHỈ CẦN THÔNG MẤY CỤC NÀY) <span id="refCountTag"></span></div>
+            <div class="core-cards" id="coreCardsList"></div>
+            <div class="notebook-path-bar" id="notebookPathBar" hidden></div>
           </div>
 
           <div class="drill-box" id="drillBox" hidden>
@@ -91,6 +99,23 @@
 
           <div class="notes-list" id="liveNotesList"></div>
         </aside>
+      </section>
+
+      <section id="notebookView" class="notebook-view" hidden aria-label="Trình đọc Sổ tay Markdown của Eris">
+        <div class="notebook-toolbar">
+          <div class="pane-title-group">
+            <span class="pane-kicker">ERIS LIVING NOTEBOOK · RENDERED MARKDOWN</span>
+            <strong id="nbPathLabel">Sổ tay sống tự cập nhật theo thời gian thực</strong>
+          </div>
+          <div class="notes-actions">
+            <button type="button" class="mini-pill" id="nbBackToStudyBtn">← Bảng Spotlight</button>
+            <button type="button" class="mini-pill" id="nbPrintBtn" title="In hoặc lưu PDF">🖨 In / PDF</button>
+            <button type="button" class="mini-pill accent" id="nbDownloadBtn">↓ Tải .md</button>
+          </div>
+        </div>
+        <div class="notebook-scroll">
+          <article class="nb-article" id="nbArticle"></article>
+        </div>
       </section>
 
       <div class="telemetry-strip" id="telemetryStrip" aria-live="polite"></div>

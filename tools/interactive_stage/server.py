@@ -8,6 +8,7 @@ while Eris explains and asks Socratic follow-up questions.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import queue
@@ -31,6 +32,7 @@ if str(SRC_DIR) not in sys.path:
 
 from runtime.study_orchestrator import (  # noqa: E402
     MultiSourceSynthesizer,
+    StudyBackgroundManager,
     StudyBlackboard,
     StudyConductor,
     StudyWorkerPipeline,
@@ -45,12 +47,18 @@ ERIS_BACKEND_HOST = os.getenv("ERIS_BACKEND_HOST", "127.0.0.1")
 ERIS_BACKEND_PORT = int(os.getenv("ERIS_BACKEND_PORT", "4243"))
 
 
-def emit_stage_wakeup(event: str, summary: str, *, detail: dict[str, Any] | None = None) -> bool:
-    """Send a tiny UDP event to eris_core (port 4243) so Eris speaks immediately on Stage actions."""
+def emit_stage_wakeup(
+    event: str,
+    summary: str,
+    *,
+    detail: dict[str, Any] | None = None,
+    packet_type: str = "stage_event",
+) -> bool:
+    """Send a tiny UDP event to eris_core (port 4243) so Eris reacts cleanly on Stage/Worker actions."""
     if os.getenv("ERIS_STAGE_NO_WAKEUP", "").strip() in {"1", "true", "yes"}:
         return False
     payload = {
-        "type": "stage_event",
+        "type": str(packet_type),
         "event": str(event),
         "summary": str(summary)[:320],
         "detail": detail or {},
@@ -230,6 +238,8 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "properties": {
                 "path_or_text": {"type": "string", "description": "Đường dẫn file hoặc nội dung markdown/text."},
                 "title": {"type": "string", "description": "Tiêu đề tài liệu (tùy chọn)."},
+                "start_page": {"type": "integer", "description": "Trang bắt đầu nếu nạp 1 chương của file PDF dày."},
+                "end_page": {"type": "integer", "description": "Trang kết thúc nếu nạp 1 chương của file PDF dày."},
                 "goal_mode": {
                     "type": "string",
                     "enum": ["exam_cram", "deep_mastery", "quick_drill"],
@@ -316,6 +326,78 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "required": ["topic", "sources"],
         },
     },
+    {
+        "name": "study_from_clipboard",
+        "description": (
+            "Zero-Click: Tự động đọc nội dung người dùng vừa Ctrl+C từ clipboard Windows "
+            "(danh sách URL, đường dẫn file PDF/DOCX/MD, hoặc đoạn ghi chú), tổng hợp 2 nhịp "
+            "và tự bung Study Board đậu gọn bên cạnh Live2D."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string", "description": "Chủ đề ngắn gọn (tùy chọn)."},
+                "goal_mode": {
+                    "type": "string",
+                    "enum": ["deep_mastery", "exam_cram", "quick_drill"],
+                },
+            },
+        },
+    },
+    {
+        "name": "study_dispatch_triage",
+        "description": (
+            "NON-BLOCKING Dual-Brain: Đẩy file dày (vd PDF 400 trang) cho Worker chạy nền lọc cấu trúc, "
+            "phân 3 tầng (10% Lõi bản chất / 20% Bản đồ / 70% Tra cứu) và tự tạo file sổ tay `.md` trên máy. "
+            "Trả về NGAY LẬP TỨC để Eris trò chuyện, hỏi han mục tiêu và lên kế hoạch cùng người dùng không bị khựng!"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path_or_text": {"type": "string", "description": "Đường dẫn file PDF/DOCX/MD dày hoặc văn bản."},
+                "title": {"type": "string", "description": "Tiêu đề gọn (tùy chọn)."},
+            },
+            "required": ["path_or_text"],
+        },
+    },
+    {
+        "name": "study_update_contract",
+        "description": (
+            "Cập nhật Hợp đồng học tập (mục đích, hạn thi/phỏng vấn, nền tảng hiện có, năng lượng, chương ưu tiên) "
+            "trong lúc đang trò chuyện với người dùng để điều chỉnh độ sâu và tự đồng bộ vào file `.md` sổ tay."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "purpose": {"type": "string", "description": "Mục tiêu thực tế (vd: phỏng vấn thực tập, thi cuối kỳ mở sách, hiểu sâu làm dự án)."},
+                "deadline": {"type": "string", "description": "Hạn chót hoặc nhịp học mong muốn."},
+                "prior_level": {"type": "string", "description": "Trình độ nền hiện có của người học."},
+                "energy": {"type": "string", "enum": ["overwhelmed", "tired", "normal", "focused"]},
+                "focus_chapters": {"type": "array", "items": {"type": "string"}, "description": "Các chương/chủ đề ưu tiên."},
+            },
+        },
+    },
+    {
+        "name": "study_progress_topic",
+        "description": (
+            "Cập nhật tiến độ 1 cục lõi 10% (discussing/understood), lưu lại cách hiểu bằng chính lời người học vào file `.md`, "
+            "và TỰ ĐỘNG kích hoạt Rolling Prefetch đọc sẵn cục lõi kế tiếp ở hậu trường (độ trễ = 0)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "topic_id": {"type": "string", "description": "Mã cục lõi (vd: core_1, core_2)."},
+                "status": {"type": "string", "enum": ["discussing", "understood", "pending"]},
+                "user_own_words": {"type": "string", "description": "Cách người học tự diễn giải lại bằng lời của họ để lưu vào sổ tay sống."},
+            },
+            "required": ["topic_id"],
+        },
+    },
+    {
+        "name": "study_consume_inbox",
+        "description": "Đọc và đánh dấu đã tiếp nhận các mốc mới Worker vừa đẩy vào Ready Inbox.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -346,11 +428,25 @@ class StageHub:
         }
         self.blackboard = StudyBlackboard(
             storage_dir=WORKSPACE_ROOT / ".eris_home" / "study_sessions",
+            notebooks_dir=WORKSPACE_ROOT / "data" / "study_notebooks",
             on_change=self._on_study_change,
         )
         self.conductor = StudyConductor(self.blackboard)
         self.worker = StudyWorkerPipeline(self.blackboard)
         self.synthesizer = MultiSourceSynthesizer(self.blackboard)
+        self.bg_manager = StudyBackgroundManager(
+            self.blackboard,
+            on_milestone=self._on_worker_milestone,
+        )
+
+    def _on_worker_milestone(self, kind: str, summary: str, detail: dict[str, Any]) -> None:
+        self.open_study_board()
+        emit_stage_wakeup(
+            kind,
+            summary,
+            detail=detail,
+            packet_type="worker_milestone_ready",
+        )
 
     def _on_study_change(self, study_snap: dict[str, Any]) -> None:
         with self._lock:
@@ -574,8 +670,49 @@ class StageHub:
             return snap
 
 
+def read_windows_clipboard() -> str:
+    """Fast, zero-window Windows clipboard reader using Win32 CF_UNICODETEXT (fallback to PowerShell)."""
+    if os.name == "nt":
+        CF_UNICODETEXT = 13
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.GetClipboardData.argtypes = [ctypes.c_uint]
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        try:
+            if user32.OpenClipboard(None):
+                try:
+                    handle = user32.GetClipboardData(CF_UNICODETEXT)
+                    if handle:
+                        ptr = kernel32.GlobalLock(handle)
+                        if ptr:
+                            try:
+                                return str(ctypes.wstring_at(ptr) or "").strip()
+                            finally:
+                                kernel32.GlobalUnlock(handle)
+                finally:
+                    user32.CloseClipboard()
+        except Exception:
+            pass
+    try:
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+            timeout=2.5,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        return out.strip()
+    except Exception:
+        return ""
+
+
 def launch_app_window(url: str) -> bool:
-    """Open a clean borderless app-mode window on Windows (Edge/Chrome), fallback to default browser."""
+    """Open a clean borderless app-mode window auto-docked on the left/center so Live2D stays clear on the right."""
     candidates: list[str] = []
     if os.name == "nt":
         program_files = [
@@ -603,7 +740,7 @@ def launch_app_window(url: str) -> bool:
     for browser_exe in candidates:
         try:
             subprocess.Popen(
-                [browser_exe, f"--app={url}", "--window-size=960,680"],
+                [browser_exe, f"--app={url}", "--window-size=940,680", "--window-position=72,110"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -651,6 +788,27 @@ def _make_handler(hub: StageHub) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/state":
                 self._send_json(HTTPStatus.OK, hub.snapshot())
+                return
+            if path == "/api/study/notebook":
+                snap = hub.blackboard.snapshot()
+                nb_path = str(snap.get("notebook_path") or "")
+                md_text = hub.blackboard.export_markdown()
+                if not snap.get("document") and not (snap.get("knowledge_map") or {}).get("core_10"):
+                    nb_dir = WORKSPACE_ROOT / "data" / "study_notebooks"
+                    if nb_dir.is_dir():
+                        latest_md = sorted(nb_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+                        if latest_md:
+                            nb_path = str(latest_md[0])
+                            md_text = latest_md[0].read_text(encoding="utf-8", errors="replace")
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "path": nb_path,
+                        "markdown": md_text,
+                        "revision": snap.get("revision", 0),
+                    },
+                )
                 return
             if path == "/api/study/export":
                 md = hub.blackboard.export_markdown().encode("utf-8")
@@ -912,9 +1070,12 @@ def dispatch_tool_call(hub: StageHub, name: str, arguments: dict[str, Any]) -> s
     if name == "study_load_doc":
         raw_src = str(args.get("path_or_text") or "").strip()
         goal = str(args.get("goal_mode") or "exam_cram")
-        doc = ingest_document(raw_src, title=args.get("title"))
+        start_pg = int(args["start_page"]) if args.get("start_page") else None
+        end_pg = int(args["end_page"]) if args.get("end_page") else None
+        doc = ingest_document(raw_src, title=args.get("title"), start_page=start_pg, end_page=end_pg)
         hub.blackboard.load_document(doc, goal_mode=goal)
-        hub.worker.compile_document_async(use_llm=True)
+        use_llm = os.getenv("ERIS_STAGE_OFFLINE_WORKER", "").strip() not in {"1", "true", "yes"}
+        hub.worker.compile_document_async(use_llm=use_llm)
         snap = hub.open_study_board(title=f"Học cùng Eris · {doc.title}")
         return json.dumps(
             {
@@ -970,6 +1131,54 @@ def dispatch_tool_call(hub: StageHub, name: str, arguments: dict[str, Any]) -> s
         res["url"] = hub.url
         res["brief"] = hub.conductor.build_voice_brief()
         return json.dumps(res, ensure_ascii=False)
+    if name == "study_from_clipboard":
+        clip = read_windows_clipboard()
+        if not clip:
+            return json.dumps({"ok": False, "error": "clipboard_empty"}, ensure_ascii=False)
+        sources = split_raw_sources(clip)
+        topic = str(args.get("topic") or clip.splitlines()[0][:64] or "Tài liệu từ Clipboard").strip()
+        goal_mode = str(args.get("goal_mode") or "deep_mastery")
+        use_llm = os.getenv("ERIS_STAGE_OFFLINE_WORKER", "").strip() not in {"1", "true", "yes"}
+        res = hub.synthesizer.synthesize_into_blackboard(
+            topic=topic,
+            raw_sources=sources,
+            goal_mode=goal_mode,
+            use_llm=use_llm,
+        )
+        hub.open_study_board(title=f"Clipboard · {topic}")
+        res["url"] = hub.url
+        res["brief"] = hub.conductor.build_voice_brief()
+        return json.dumps(res, ensure_ascii=False)
+    if name == "study_dispatch_triage":
+        raw_src = str(args.get("path_or_text") or "").strip()
+        use_llm = os.getenv("ERIS_STAGE_OFFLINE_WORKER", "").strip() not in {"1", "true", "yes"}
+        res = hub.bg_manager.dispatch_triage(raw_src, title=args.get("title"), use_llm=use_llm)
+        hub.open_study_board(title=f"Đang lọc 3 tầng · {args.get('title') or Path(raw_src).name[:40]}")
+        res["url"] = hub.url
+        res["brief"] = hub.conductor.build_voice_brief()
+        return json.dumps(res, ensure_ascii=False)
+    if name == "study_update_contract":
+        hub.blackboard.update_learning_contract(
+            purpose=args.get("purpose"),
+            deadline=args.get("deadline"),
+            prior_level=args.get("prior_level"),
+            energy=args.get("energy"),
+            focus_chapters=args.get("focus_chapters") if isinstance(args.get("focus_chapters"), list) else None,
+        )
+        return json.dumps({"ok": True, "brief": hub.conductor.build_voice_brief()}, ensure_ascii=False)
+    if name == "study_progress_topic":
+        use_llm = os.getenv("ERIS_STAGE_OFFLINE_WORKER", "").strip() not in {"1", "true", "yes"}
+        res = hub.bg_manager.mark_topic_and_prefetch_next(
+            str(args.get("topic_id") or ""),
+            status=str(args.get("status") or "discussing"),
+            user_own_words=args.get("user_own_words"),
+            use_llm=use_llm,
+        )
+        res["brief"] = hub.conductor.build_voice_brief()
+        return json.dumps(res, ensure_ascii=False)
+    if name == "study_consume_inbox":
+        items = hub.blackboard.consume_ready_inbox()
+        return json.dumps({"ok": True, "consumed": items}, ensure_ascii=False)
     raise ValueError(f"Unknown stage tool: {name}")
 
 

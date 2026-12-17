@@ -105,7 +105,9 @@ def test_split_raw_sources_and_mcp_synthesize_tool() -> None:
     )
     try:
         tools = srv.start()
-        assert "study_synthesize_sources" in {t["name"] for t in tools}
+        names = {t["name"] for t in tools}
+        assert "study_synthesize_sources" in names
+        assert "study_from_clipboard" in names
         out = json.loads(
             srv.call_tool(
                 "study_synthesize_sources",

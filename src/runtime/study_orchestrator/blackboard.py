@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .doc_ingestor import IngestedDocument
+from .notebook_writer import render_living_notebook_markdown, save_living_notebook
 
 VALID_GOAL_MODES = {"exam_cram", "deep_mastery", "quick_drill"}
 VALID_STEPS = {"diagnose", "spotlight_read", "explain", "drill", "patch_note"}
@@ -29,18 +30,39 @@ class StudyBlackboard:
         *,
         session_id: str | None = None,
         storage_dir: Path | None = None,
+        notebooks_dir: Path | None = None,
         on_change: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._on_change = on_change
         self.storage_dir = storage_dir
+        self.notebooks_dir = notebooks_dir
         self._state: dict[str, Any] = {
             "session_id": session_id or f"study_{uuid.uuid4().hex[:8]}",
             "revision": 1,
             "epoch": 1,
-            "goal_mode": "exam_cram",
+            "goal_mode": "deep_mastery",
             "step": "diagnose",
             "document": None,
+            "learning_contract": {
+                "purpose": "",
+                "deadline": "",
+                "prior_level": "",
+                "energy": "normal",
+                "focus_chapters": [],
+                "negotiated": False,
+            },
+            "knowledge_map": {
+                "title": "",
+                "source_path": "",
+                "total_pages": 0,
+                "core_10": [],
+                "atlas_20": [],
+                "reference_70": [],
+            },
+            "prefetched_topics": {},
+            "ready_inbox": [],
+            "notebook_path": "",
             "active_anchor_id": "",
             "spotlight_note": "",
             "user_focus": {
@@ -56,6 +78,7 @@ class StudyBlackboard:
             "knowledge_gaps": [],
             "live_notes": [],
             "worker_status": "idle",
+            "worker_job_label": "",
             "updated_at": time.time(),
         }
 
@@ -275,6 +298,7 @@ class StudyBlackboard:
             self._state["knowledge_gaps"].append(gap)
             self._state["knowledge_gaps"] = self._state["knowledge_gaps"][-30:]
             snap, cb = self._commit_locked(bump_epoch=False)
+        self.sync_notebook_to_disk()
         return self._notify(snap, cb)
 
     def patch_live_note(
@@ -298,6 +322,7 @@ class StudyBlackboard:
             self._state["live_notes"].append(note)
             self._state["live_notes"] = self._state["live_notes"][-40:]
             snap, cb = self._commit_locked(bump_epoch=False)
+        self.sync_notebook_to_disk()
         return self._notify(snap, cb)
 
     def set_study_plan(self, plan: list[dict[str, Any]], *, worker_status: str = "ready") -> dict[str, Any]:
@@ -307,11 +332,153 @@ class StudyBlackboard:
             snap, cb = self._commit_locked(bump_epoch=False)
         return self._notify(snap, cb)
 
-    def set_worker_status(self, status: str) -> dict[str, Any]:
+    def set_worker_status(self, status: str, *, job_label: str | None = None) -> dict[str, Any]:
         with self._lock:
             self._state["worker_status"] = str(status)
+            if job_label is not None:
+                self._state["worker_job_label"] = str(job_label)[:160]
             snap, cb = self._commit_locked(bump_epoch=False)
         return self._notify(snap, cb)
+
+    def update_learning_contract(
+        self,
+        *,
+        purpose: str | None = None,
+        deadline: str | None = None,
+        prior_level: str | None = None,
+        energy: str | None = None,
+        focus_chapters: list[str] | None = None,
+        negotiated: bool | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            c = dict(self._state.get("learning_contract") or {})
+            if purpose is not None:
+                c["purpose"] = str(purpose)[:240]
+            if deadline is not None:
+                c["deadline"] = str(deadline)[:120]
+            if prior_level is not None:
+                c["prior_level"] = str(prior_level)[:200]
+            if energy is not None:
+                c["energy"] = str(energy)[:40]
+            if focus_chapters is not None:
+                c["focus_chapters"] = [str(x)[:80] for x in focus_chapters[:12]]
+            if negotiated is not None:
+                c["negotiated"] = bool(negotiated)
+            else:
+                c["negotiated"] = bool(c.get("purpose") or c.get("prior_level"))
+            self._state["learning_contract"] = c
+            snap, cb = self._commit_locked(bump_epoch=False)
+        self.sync_notebook_to_disk()
+        return self._notify(snap, cb)
+
+    def set_knowledge_map(
+        self,
+        *,
+        title: str,
+        source_path: str,
+        total_pages: int,
+        core_10: list[dict[str, Any]],
+        atlas_20: list[dict[str, Any]],
+        reference_70: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._state["knowledge_map"] = {
+                "title": str(title)[:140],
+                "source_path": str(source_path),
+                "total_pages": int(total_pages),
+                "core_10": list(core_10)[:10],
+                "atlas_20": list(atlas_20)[:14],
+                "reference_70": list(reference_70)[:40],
+            }
+            snap, cb = self._commit_locked(bump_epoch=False)
+        self.sync_notebook_to_disk()
+        return self._notify(snap, cb)
+
+    def update_core_topic(
+        self,
+        topic_id: str,
+        *,
+        status: str | None = None,
+        pain_point: str | None = None,
+        core_idea: str | None = None,
+        user_own_words: str | None = None,
+        interview_trap: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            kmap = self._state.get("knowledge_map") or {}
+            core = list(kmap.get("core_10") or [])
+            for item in core:
+                if str(item.get("id")) == str(topic_id) or str(item.get("title")).lower() == str(topic_id).lower():
+                    if status in {"pending", "discussing", "understood"}:
+                        item["status"] = status
+                    if pain_point:
+                        item["pain_point"] = str(pain_point)[:320]
+                    if core_idea:
+                        item["core_idea"] = str(core_idea)[:400]
+                    if user_own_words:
+                        item["user_own_words"] = str(user_own_words)[:320]
+                    if interview_trap:
+                        item["interview_trap"] = str(interview_trap)[:260]
+                    break
+            kmap["core_10"] = core
+            self._state["knowledge_map"] = kmap
+            snap, cb = self._commit_locked(bump_epoch=False)
+        self.sync_notebook_to_disk()
+        return self._notify(snap, cb)
+
+    def store_prefetched_topic(self, topic_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            cache = dict(self._state.get("prefetched_topics") or {})
+            cache[str(topic_id)] = {**payload, "cached_at": round(time.time(), 2)}
+            # Keep last 8 prefetched topics bounded
+            if len(cache) > 8:
+                oldest = sorted(cache.items(), key=lambda kv: float(kv[1].get("cached_at", 0)))[0][0]
+                cache.pop(oldest, None)
+            self._state["prefetched_topics"] = cache
+            snap, cb = self._commit_locked(bump_epoch=False)
+        return self._notify(snap, cb)
+
+    def push_ready_inbox(self, kind: str, summary: str, *, detail: dict[str, Any] | None = None) -> dict[str, Any]:
+        with self._lock:
+            entry = {
+                "id": f"msg_{uuid.uuid4().hex[:6]}",
+                "kind": str(kind)[:40],
+                "summary": str(summary)[:260],
+                "detail": detail or {},
+                "consumed": False,
+                "created_at": round(time.time(), 3),
+            }
+            inbox = list(self._state.get("ready_inbox") or [])
+            inbox.append(entry)
+            self._state["ready_inbox"] = inbox[-12:]
+            snap, cb = self._commit_locked(bump_epoch=False)
+        return self._notify(snap, cb)
+
+    def consume_ready_inbox(self) -> list[dict[str, Any]]:
+        with self._lock:
+            inbox = list(self._state.get("ready_inbox") or [])
+            fresh = [dict(x) for x in inbox if not x.get("consumed")]
+            for x in inbox:
+                x["consumed"] = True
+            self._state["ready_inbox"] = inbox
+            snap, cb = self._commit_locked(bump_epoch=False)
+        self._notify(snap, cb)
+        return fresh
+
+    def sync_notebook_to_disk(self) -> str:
+        if self.notebooks_dir is None:
+            return ""
+        snap = self.snapshot()
+        try:
+            written = save_living_notebook(snap, notebooks_dir=self.notebooks_dir)
+            with self._lock:
+                if self._state.get("notebook_path") != str(written):
+                    self._state["notebook_path"] = str(written)
+                    snap2, cb = self._commit_locked(bump_epoch=False)
+                    self._notify(snap2, cb)
+            return str(written)
+        except OSError:
+            return ""
 
     def get_anchor(self, anchor_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -322,32 +489,5 @@ class StudyBlackboard:
             return None
 
     def export_markdown(self) -> str:
-        """Render the living notes + unresolved knowledge gaps into a clean Markdown study sheet."""
-        snap = self.snapshot()
-        doc = snap.get("document") or {}
-        lines = [
-            f"# Sổ tay sống: {doc.get('title') or 'Phiên học cùng Eris'}",
-            f"- **Chế độ học:** `{snap.get('goal_mode')}`",
-            f"- **Tiến độ đọc:** {len(snap.get('read_anchors') or [])} / {doc.get('anchor_count', 0)} đoạn",
-            "",
-        ]
-        if snap.get("live_notes"):
-            lines.append("## 1. Tri thức & Quy tắc đã rút gọn")
-            for n in snap["live_notes"]:
-                badge = n.get("tag", "summary").upper()
-                ref = f" (`{n['anchor_id']}`)" if n.get("anchor_id") else ""
-                lines.append(f"### [{badge}] {n.get('title', '')}{ref}")
-                lines.append(str(n.get("content", "")))
-                lines.append("")
-        gaps = [g for g in (snap.get("knowledge_gaps") or []) if not g.get("resolved")]
-        if gaps:
-            lines.append("## 2. Lỗi hay vấp cần nhớ (Knowledge Gaps)")
-            for g in gaps:
-                lines.append(f"- **{g.get('topic', '')}** (`{g.get('anchor_id', '')}`): {g.get('mistake', '')}")
-            lines.append("")
-        if doc.get("toc"):
-            lines.append("## 3. Mục lục tra nhanh")
-            for item in doc["toc"]:
-                lines.append(f"- Tr. {item.get('page', 1)} (`{item.get('anchor_id')}`): {item.get('section')}")
-            lines.append("")
-        return "\n".join(lines).strip() + "\n"
+        """Render the complete 3-tier Living Markdown Notebook."""
+        return render_living_notebook_markdown(self.snapshot())
