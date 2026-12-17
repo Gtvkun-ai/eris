@@ -316,11 +316,11 @@
 
   function applyState(next) {
     if (!next || typeof next !== 'object') return;
-    if (typeof next.revision === 'number' && next.revision <= lastAppliedRevision) return;
+    if (typeof next.revision === 'number' && next.revision === lastAppliedRevision && next.scene === appState.scene) return;
     const sceneChanged = next.scene !== appState.scene;
     const prevAngle = appState.params?.angle_deg;
     appState = next;
-    lastAppliedRevision = next.revision || lastAppliedRevision + 1;
+    lastAppliedRevision = typeof next.revision === 'number' ? next.revision : lastAppliedRevision + 1;
     paused = Boolean(appState.params?.paused);
     pauseBtn.textContent = paused ? '▶' : '⏸';
 
@@ -1179,10 +1179,14 @@
     }
   });
 
-  // Live SSE connection with automatic reconnect
+  // Live SSE connection with automatic reconnect + server-restart recovery
   function connectSSE() {
     const es = new EventSource('/api/events');
-    es.onopen = () => liveOrb.classList.remove('offline');
+    es.onopen = () => {
+      liveOrb.classList.remove('offline');
+      lastAppliedRevision = -1;
+      fetch('/api/state', { cache: 'no-store' }).then(r => r.json()).then(applyState).catch(() => {});
+    };
     es.addEventListener('state', ev => {
       liveOrb.classList.remove('offline');
       try { applyState(JSON.parse(ev.data)); } catch {}
@@ -1192,6 +1196,6 @@
     };
   }
 
-  fetch('/api/state').then(r => r.json()).then(applyState).catch(() => {});
+  fetch('/api/state', { cache: 'no-store' }).then(r => r.json()).then(applyState).catch(() => {});
   connectSSE();
 })();

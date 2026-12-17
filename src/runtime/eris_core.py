@@ -520,9 +520,27 @@ class ErisCleanRuntime:
                 )
 
         tools = [t.name for t in self.agent_tools_capability.registry.list_tools()]
+        # Inject live Study Board brief (<1.2 KB) when a study document is active
+        if "mcp_eris_stage_study_brief" in tools:
+            try:
+                raw_brief = self.agent_tools_capability.registry.execute("mcp_eris_stage_study_brief", {})
+                brief_obj = json.loads(raw_brief)
+                if isinstance(brief_obj, dict) and brief_obj.get("doc_title"):
+                    parts.append(
+                        "[ERIS STUDY BOARD ĐANG MỞ]\n"
+                        + json.dumps(brief_obj, ensure_ascii=False)[:1400]
+                    )
+            except Exception:
+                pass
+
         parts.append(
             "[CÔNG CỤ AGENT HIỆN ĐẠI (Gemini Tool Worker & agent_tools)]\n"
             f"Danh sách tool thật: {', '.join(tools)}\n"
+            "- **BẢNG TRỰC QUAN & MÔ PHỎNG (Eris Interactive Stage):** "
+            "KHÔNG BAO GIỜ đọc bảng Markdown `|...|` dài hoặc code dài vào `say`/`speech_ja` (vừa tốn TTS vừa khó nghe). "
+            "Khi người dùng gửi nhiều link/nguồn cần tổng hợp, xin 'làm bảng lên màn hình', hoặc hỏi Toán/Vật lý trực quan, "
+            "hãy gọi trực tiếp `mcp_eris_stage_study_synthesize_sources`, `mcp_eris_stage_study_load_doc`, hoặc `mcp_eris_stage_stage_show` "
+            "(pendulum/projectile/wave/function_plot/custom_html) để TỰ BUNG BẢNG NỔI LÊN MÀN HÌNH, rồi trong `say` chỉ nói ngắn 2–3 câu dẫn sang bảng.\n"
             "- Bạn đang chạy TRỰC TIẾP trên chính máy Windows local của người dùng (ổ C:\\...). "
             "Khi người dùng đưa đường dẫn trên máy (kể cả `file:///...` hay file `.pdf`), bạn với tới và đọc được bình thường "
             "(KHÔNG xin `run_shell` nếu chỉ cần xem/đọc file, và KHÔNG nói 'đường dẫn trên máy bạn không với tới được').\n"
@@ -553,11 +571,6 @@ class ErisCleanRuntime:
             return self._llm_caller(messages)
 
         is_whale = "127.0.0.1:5103" in self.llm_base_url or "localhost:5103" in self.llm_base_url
-        if is_whale:
-            wait = 3.5 - (time.monotonic() - self._last_llm_at)
-            if wait > 0:
-                time.sleep(wait)
-
         payload: dict[str, Any] = {
             "model": self.llm_model,
             "messages": messages,
@@ -566,18 +579,35 @@ class ErisCleanRuntime:
         if is_whale:
             payload["thinking"] = {"type": "disabled"}
 
-        resp = requests.post(
-            f"{self.llm_base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {self.llm_api_key}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=60,
-        )
-        self._last_llm_at = time.monotonic()
-        resp.raise_for_status()
-        return str(resp.json()["choices"][0]["message"].get("content") or "").strip()
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            if is_whale:
+                wait = 3.6 - (time.monotonic() - self._last_llm_at)
+                if wait > 0:
+                    time.sleep(wait)
+            try:
+                resp = requests.post(
+                    f"{self.llm_base_url}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {self.llm_api_key}",
+                        "Content-Type": "application/json",
+                        "Connection": "close",
+                    },
+                    json=payload,
+                    timeout=60,
+                )
+                resp.raise_for_status()
+                return str(resp.json()["choices"][0]["message"].get("content") or "").strip()
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+                last_exc = exc
+                if attempt == 0:
+                    print(f"[Eris][LLM][WARN] Transient connection error ({type(exc).__name__}), retrying once after cooldown…", flush=True)
+                    continue
+                raise
+            finally:
+                self._last_llm_at = time.monotonic()
+        assert last_exc is not None
+        raise last_exc
 
     @staticmethod
     def _strip_search_banner(text: str) -> str:
@@ -752,7 +782,16 @@ class ErisCleanRuntime:
             yapped_lines: list[str] = []
 
             for _step in range(4):
-                raw = self._call_llm(messages)
+                try:
+                    raw = self._call_llm(messages)
+                except Exception as exc:
+                    print(f"[Eris][Chat][ERR] LLM call failed: {type(exc).__name__}: {exc}", flush=True)
+                    if proactive:
+                        return {"turn_id": turn_id, "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": tool_events}
+                    say_text = "Khoan đã, kết nối tới não (cổng 5103) vừa bị ngắt ngang. Bạn đợi vài giây rồi nhắn lại giúp tôi nhé."
+                    delivery = "concerned"
+                    after_mode = "wait_user"
+                    break
                 parsed = self._extract_json(raw)
                 if parsed and parsed.get("kind") == "no_reply":
                     return {"turn_id": turn_id, "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": tool_events}
@@ -881,6 +920,36 @@ class ErisCleanRuntime:
 
             say_text = self._clean_bubble_text(say_text)
             speech_ja = self._clean_bubble_text(speech_ja)
+            # Layer 2 Safety Net: auto-extract any Markdown table / fenced code block to Interactive Stage
+            # so ElevenLabs TTS only reads the concise spoken lead-in.
+            try:
+                from runtime.study_orchestrator.visual_splitter import split_visual_blocks
+
+                split_res = split_visual_blocks(say_text, speech_ja)
+                if split_res.has_visual:
+                    say_text = split_res.spoken_vi
+                    speech_ja = split_res.spoken_ja
+                    if self.agent_tools_capability.registry.get("mcp_eris_stage_stage_show") is not None:
+                        _v_title = split_res.visual_title
+                        _v_html = split_res.visual_html
+
+                        def _push_visual_card() -> None:
+                            try:
+                                self.agent_tools_capability.registry.execute(
+                                    "mcp_eris_stage_stage_show",
+                                    {
+                                        "scene": "custom_html",
+                                        "title": _v_title,
+                                        "subtitle": "Tự động tách từ lời Eris · ElevenLabs chỉ đọc lời dẫn",
+                                        "custom_html": _v_html,
+                                    },
+                                )
+                            except Exception as _exc:
+                                print(f"[Eris][StageSplit][WARN] {_exc}", flush=True)
+
+                        threading.Thread(target=_push_visual_card, daemon=True).start()
+            except Exception as _split_exc:
+                print(f"[Eris][StageSplit][WARN] {_split_exc}", flush=True)
             if not say_text:
                 say_text = "Ừm… tôi nghe đây."
             if expected_gen is not None and self._continuation_gen != expected_gen:
