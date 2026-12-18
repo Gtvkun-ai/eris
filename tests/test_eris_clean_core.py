@@ -128,6 +128,8 @@ def test_sentence_streaming_split_and_proactive_no_reply(tmp_path: Path) -> None
     )
     rt.proactive_watcher.enabled = True
     rt.proactive_watcher.idle_sec = 10.0
+    # This exercises conversational silence while the user is at the keyboard.
+    rt.proactive_watcher._get_os_idle_seconds = lambda: 0.0  # type: ignore[method-assign]
     rt.proactive_watcher._active_window_title = lambda: "Notepad"  # type: ignore[method-assign]
     rt.proactive_watcher._capture_screen_context = lambda: "Cửa sổ đang mở: Notepad"  # type: ignore[method-assign]
     res = rt.proactive_watcher.tick_once(now=rt.proactive_watcher.last_user_activity_at + 15.0)

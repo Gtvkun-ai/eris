@@ -410,7 +410,7 @@ def test_browser_and_stdio_mcp_roundtrip(desk, tmp_path, monkeypatch):
             call("stage_show", scene="wrecking_ball")
             measured(lambda s: s.get("parked"))
             completed(hand_action("swing"))
-            measured(lambda s: s["hits"] == 1 and s["displaced"] >= 12)
+            measured(lambda s: s["hits"] == 1 and s["displaced"] >= 12 and s["settled"])
             completed(hand_action("undo"))
             measured(lambda s: s["parked"] and not s["hits"])
             assert not errors

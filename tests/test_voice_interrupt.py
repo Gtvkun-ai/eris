@@ -70,3 +70,26 @@ def test_barge_in_skips_stale_synthesis_and_aborts_only_on_output_thread(monkeyp
         release_write.set()
         player._output.shutdown()
         player._synth.shutdown()
+
+
+def test_queued_continuation_prefetches_but_never_plays_after_cancel(monkeypatch):
+    started, gate = threading.Event(), threading.Event()
+    player = vp.VoicePlayer()
+    ready = []
+
+    def synth(text, **kwargs):
+        started.set()
+        return vp._pcm24k_to_wav(bytes(4800))
+
+    monkeypatch.setattr(vp, "synthesize_elevenlabs_wav", synth)
+    monkeypatch.setattr(player, "_send_udp", lambda *args: None)
+    try:
+        player._output.submit(gate.wait, 5)
+        player.speak_async("next", turn_id="2", interrupt=False, on_audio_ready=ready.append)
+        assert started.wait(2)
+        player.cancel_current()
+    finally:
+        gate.set()
+        player._output.shutdown()
+        player._synth.shutdown()
+    assert not ready

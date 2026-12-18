@@ -12,13 +12,13 @@ window.createWrecking = function(engine,ctx) {
   const home=stack.bodies.map(b=>({...b.position}));
   Composite.add(engine.world,[stack,ball,tether,Bodies.rectangle(0,160,1100,50,{isStatic:true}),
     ...[-1,1].map(side=>Bodies.rectangle(side*427,0,36,450,{isStatic:true}))]);
-  let steady=0, hits=0;
+  let steady=0, hits=0, flight=0, lastScore=0;
   function hold() {
     Body.setStatic(ball,true);
     steady=0;
   }
   function release() {
-    if(ball.isStatic) {Body.setStatic(ball,false); hits++;steady=0;}
+    if(ball.isStatic) {Body.setStatic(ball,false); hits++;steady=flight=0;}
   }
   function move(_,p) {
     const angle=Math.atan2(p.x-pin.x,Math.max(0,p.y-pin.y));
@@ -26,19 +26,26 @@ window.createWrecking = function(engine,ctx) {
     Body.setPosition(ball,pos);
     return pos;
   }
+  function score() {
+    return stack.bodies.filter((b,i)=>Matter.Vector.magnitude(Matter.Vector.sub(b.position,home[i]))>32).length;
+  }
   function sample() {
-    const displaced=stack.bodies.filter((b,i)=>Matter.Vector.magnitude(Matter.Vector.sub(b.position,home[i]))>32).length;
-    return {hits,displaced,parked:ball.isStatic,settled:steady>=90};
+    return {hits,displaced:score(),parked:ball.isStatic,settled:steady>=150};
   }
   function tick() {
-    steady=stack.bodies.some(b=>b.speed>.45) || (!ball.isStatic && ball.speed>2) ? 0 : steady+1;
+    // Wait for the first swing, then 1.25 seconds of unchanged score.
+    // The pendulum can keep swinging through empty space.
+    if(!ball.isStatic) flight++;
+    const current=score();
+    steady=(!ball.isStatic && flight<150) || current!==lastScore ? 0 : steady+1;
+    lastScore=current;
   }
   function snapshot() {
-    return {hits,steady,parked:ball.isStatic,bodies:bodies.map(b=>[{...b.position},{...b.velocity},b.angle,b.angularVelocity])};
+    return {hits,steady,flight,lastScore,parked:ball.isStatic,bodies:bodies.map(b=>[{...b.position},{...b.velocity},b.angle,b.angularVelocity])};
   }
   function load(s) {
     Body.setStatic(ball,s.parked);
-    hits=s.hits;steady=s.steady;
+    hits=s.hits;steady=s.steady;flight=s.flight;lastScore=s.lastScore;
     bodies.forEach((b,i)=>{
       const [p,v,a,w]=s.bodies[i];
       Body.setPosition(b,p);Body.setAngle(b,a);Body.setVelocity(b,v);Body.setAngularVelocity(b,w);

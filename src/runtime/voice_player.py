@@ -273,8 +273,13 @@ class VoicePlayer:
         with self._gen_lock:
             if interrupt:
                 self._play_gen += 1
+            # A queued continuation can synthesize while the previous turn plays.
+            # Interrupts wait for the owner to discard superseded turns first.
+            first = None if interrupt else self._synth.submit(
+                synthesize_elevenlabs_wav, segments[0], language_hint=language,
+            )
             self._output.submit(
-                self._speak_worker, segments, turn_id, emotion, language, on_audio_ready, self._play_gen,
+                self._speak_worker, segments, turn_id, emotion, language, on_audio_ready, self._play_gen, first,
             )
 
     def _speak_worker(
@@ -285,10 +290,13 @@ class VoicePlayer:
         language: str,
         on_audio_ready: Any = None,
         gen: int = 0,
+        first: concurrent.futures.Future[bytes] | None = None,
     ) -> None:
         if self._play_gen != gen:
+            if first is not None:
+                first.cancel()
             return
-        next_future = self._synth.submit(synthesize_elevenlabs_wav, segments[0], language_hint=language)
+        next_future = first or self._synth.submit(synthesize_elevenlabs_wav, segments[0], language_hint=language)
         try:
             with self._lock:
                 if self._play_gen != gen:

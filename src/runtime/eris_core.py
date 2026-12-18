@@ -1327,10 +1327,10 @@ class ErisCleanRuntime:
                     if lab_steps:
                         delay = max(delay, 2.0 + min(12.0, max(float(c.get("delay_ms") or 0) for c in lab_steps) / 1000))
                     self._schedule_continuation(
-                        lab_run=active_run if lab_steps else None,
                         after_mode=after_mode,
                         delay_sec=delay,
                         depth=continuation_depth,
+                        **({"lab_run": active_run} if lab_steps else {}),
                     )
 
             if self.enable_tts:
