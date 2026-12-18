@@ -80,13 +80,18 @@ def emit_stage_wakeup(
         return False
 
 
+def _stage_data_root() -> Path:
+    """Keep mutable state separate from the source tree in isolated MCP runs."""
+    return Path(os.getenv("ERIS_STAGE_DATA_ROOT") or WORKSPACE_ROOT)
+
+
 def _trace(lab: dict, scene: str, kind: str, **fields: Any) -> None:
     """Only allowlisted lab data. Never record chat, PDF text or raw POST bodies."""
     record = {"ts": time.time(), "run": lab["run"], "scene": scene, "kind": kind, **fields}
-    directory = Path(os.getenv("ERIS_STAGE_TRACE_DIR") or WORKSPACE_ROOT / "logs")
+    directory = Path(os.getenv("ERIS_STAGE_TRACE_DIR") or _stage_data_root() / "logs")
     path = directory / time.strftime("lab_events_%Y%m%d.jsonl")
     try:
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
     except OSError as exc:
@@ -655,9 +660,10 @@ class StageHub:
             "user_events": [],
             "updated_at": time.time(),
         }
+        data_root = _stage_data_root()
         self.blackboard = StudyBlackboard(
-            storage_dir=WORKSPACE_ROOT / ".eris_home" / "study_sessions",
-            notebooks_dir=WORKSPACE_ROOT / "data" / "study_notebooks",
+            storage_dir=data_root / ".eris_home" / "study_sessions",
+            notebooks_dir=data_root / "data" / "study_notebooks",
             on_change=self._on_study_change,
         )
         self.conductor = StudyConductor(self.blackboard)
@@ -1266,8 +1272,8 @@ def _make_handler(hub: StageHub) -> type[BaseHTTPRequestHandler]:
                 nb_path = str(snap.get("notebook_path") or "")
                 md_text = hub.blackboard.export_markdown()
                 if not snap.get("document") and not (snap.get("pdf_view") or {}).get("path") and not (snap.get("knowledge_map") or {}).get("core_10"):
-                    nb_dir = WORKSPACE_ROOT / "data" / "study_notebooks"
-                    if nb_dir.is_dir():
+                    nb_dir = hub.blackboard.notebooks_dir
+                    if nb_dir is not None and nb_dir.is_dir():
                         latest_md = sorted(nb_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
                         if latest_md:
                             nb_path = str(latest_md[0])

@@ -87,7 +87,7 @@ def test_study_orchestrator_three_loops_and_epoch_guard(tmp_path: Path) -> None:
     assert "Lỗi hay vấp" in exported
 
 
-def test_study_board_mcp_end_to_end() -> None:
+def test_study_board_mcp_end_to_end(tmp_path: Path) -> None:
     srv = MCPStdioServer(
         name="eris_stage",
         command=[sys.executable, str(ROOT / "tools" / "interactive_stage" / "server.py"), "--port", "0"],
@@ -129,5 +129,9 @@ def test_study_board_mcp_end_to_end() -> None:
         with urllib.request.urlopen(f"{base_url}/api/study/export", timeout=3) as resp:
             md = resp.read().decode("utf-8")
             assert "Bẫy Câu 2" in md
+        with urllib.request.urlopen(f"{base_url}/api/study/notebook", timeout=3) as resp:
+            notebook = Path(json.load(resp)["path"])
+        assert notebook.is_file() and notebook.parent == tmp_path / "data" / "study_notebooks"
+        assert any((tmp_path / ".eris_home" / "study_sessions").glob("*.json"))
     finally:
         srv.close()
