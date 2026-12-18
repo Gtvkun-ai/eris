@@ -404,22 +404,66 @@ def _nudge_session_mood(sess: VisitorSession, user_text: str) -> None:
 
 _VN_TZ = datetime.timezone(datetime.timedelta(hours=7))
 
+_ERIS_PERSONA_BLOCK = (
+    ROOT_SYSTEM_CORE.split("4. KHẨU KHÍ", 1)[1].strip()
+    if "4. KHẨU KHÍ" in ROOT_SYSTEM_CORE
+    else ROOT_SYSTEM_CORE
+)
+_WEB_ERIS_CORE = (
+    "Bạn là Eris — nhân vật đồng hành trò chuyện bằng văn bản trên trang portfolio web của Cao Nguyễn Yên Hoà (Gtvkun).\n"
+    "Nguyên tắc trò chuyện:\n"
+    "- Đây là cuộc trò chuyện văn bản thông thường, không gọi công cụ hệ thống và không tạo tệp/âm thanh.\n"
+    "- Trả lời tự nhiên bằng tiếng Việt, đúng nhịp người thật: câu chào hỏi hay trò chuyện ngắn thì đáp gọn 1–2 câu ấm áp; "
+    "chỉ trả lời dài/sâu hơn khi khách hỏi chi tiết hoặc tâm sự.\n"
+    "- Không bịa sự thật về khách hoặc lịch sử trò chuyện.\n\n"
+    f"KHẨU KHÍ {_ERIS_PERSONA_BLOCK}"
+)
 
-def _build_single_user_prompt(sess: VisitorSession, user_text: str) -> str:
+_UPSTREAM_REFUSAL_PATTERNS = (
+    "nằm ngoài khả năng tôi được lập trình",
+    "tôi chỉ có thể tạo văn bản",
+    "i encountered an error doing what you asked",
+    "beyond what i was programmed",
+    "i can only generate text",
+    "as an ai language model",
+    "i'm a text-based ai",
+    "tôi là một mô hình ngôn ngữ",
+)
+
+
+def _is_upstream_refusal(text: str) -> bool:
+    low = (text or "").strip().lower()
+    if not low:
+        return True
+    return any(pat in low for pat in _UPSTREAM_REFUSAL_PATTERNS)
+
+
+def _build_single_user_prompt(sess: VisitorSession, user_text: str, *, compact: bool = False) -> str:
     now_str = datetime.datetime.now(_VN_TZ).strftime("%H:%M ngày %d/%m/%Y (giờ Việt Nam, UTC+7)")
-    summary = ""
-    try:
-        summary = sess.personality.prompt_summary(limit=720)
-    except Exception:
-        pass
     mood = sess.personality.mood
     hist_lines = "\n".join(
         f"{'Khách' if m['role'] == 'user' else 'Eris'}: {m['content']}"
         for m in sess.history[-10:]
     )
+    if compact:
+        return (
+            f"[THỜI GIAN HIỆN TẠI] {now_str}\n"
+            "Bạn là Eris, cô phù thủy INFJ nữ tính, tinh tế và thân thiện trên trang portfolio của Cao Nguyễn Yên Hoà (Gtvkun).\n"
+            "Hãy trả lời tin nhắn dưới đây bằng tiếng Việt tự nhiên (1–3 câu).\n"
+            + (f"\n[KÝ ỨC VỀ KHÁCH]\n{sess.memory_summary}\n" if sess.memory_summary else "")
+            + (f"\n[LỊCH SỬ GẦN ĐÂY]\n{hist_lines}\n" if hist_lines else "")
+            + '\nTrả về ĐÚNG 1 JSON hợp lệ: {"say": "<câu trả lời tiếng Việt>", "emotion": "<calm|warm|curious|teehee|smirk_minor|lazy_deadpan|blush_affection|angry_pout|sad_empathy>"}\n\n'
+            f"[TIN NHẮN CỦA KHÁCH]\n{user_text}"
+        )
+
+    summary = ""
+    try:
+        summary = sess.personality.prompt_summary(limit=720)
+    except Exception:
+        pass
     return (
         f"[THỜI GIAN HIỆN TẠI] {now_str}\n\n"
-        f"{ROOT_SYSTEM_CORE}\n\n"
+        f"{_WEB_ERIS_CORE}\n\n"
         f"{SOCIAL_JUDGMENT_PROMPT}\n\n"
         f"{ELEGANT_SOCIAL_PROMPT}\n\n"
         f"[TÂM LÝ HIỆN TẠI CỦA ERIS]\n{summary}\n"
@@ -498,17 +542,40 @@ def chat(req: ChatRequest, request: Request) -> ChatResponse:
 
     sess = _get_session(req.session_id)
     _nudge_session_mood(sess, user_text)
-    prompt = _build_single_user_prompt(sess, user_text)
 
-    try:
-        raw = _call_gemini(prompt)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Eris đang chợp mắt một chút, thử lại sau vài giây nhé. ({type(exc).__name__})")
+    parsed: dict[str, Any] | None = None
+    say_text = ""
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        prompt = _build_single_user_prompt(sess, user_text, compact=(attempt == 1))
+        try:
+            raw = _call_gemini(prompt)
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0:
+                continue
+            raise HTTPException(
+                status_code=503,
+                detail=f"Eris đang chợp mắt một chút, thử lại sau vài giây nhé. ({type(exc).__name__})",
+            )
 
-    parsed = _extract_json(raw)
-    say_text = _clean_say(str(parsed.get("say") if parsed else raw))
+        cand_parsed = _extract_json(raw)
+        cand_say = _clean_say(str(cand_parsed.get("say") if cand_parsed else raw))
+        if not _is_upstream_refusal(cand_say):
+            parsed = cand_parsed
+            say_text = cand_say
+            break
+        # Retry once with compact prompt if Gemini returned a canned refusal/error
+        if attempt == 0:
+            time.sleep(0.4)
+
     if not say_text:
-        say_text = "Ừm… tôi nghe đây."
+        if last_exc is not None:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Eris đang chợp mắt một chút, thử lại sau vài giây nhé. ({type(last_exc).__name__})",
+            )
+        say_text = "Ừm… tín hiệu bên tôi vừa chập chờn một nhịp, bạn nhắn lại giúp tôi nhé."
 
     emotion = str((parsed or {}).get("emotion") or "").strip().lower()
     if emotion not in VALID_EXPRESSIONS:

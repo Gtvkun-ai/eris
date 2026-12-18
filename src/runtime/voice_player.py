@@ -236,7 +236,8 @@ class VoicePlayer:
         self._lock = threading.Lock()
         self._gen_lock = threading.Lock()
         self._play_gen = 0
-        self._cancel_event = threading.Event()
+        self._output = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="eris-audio")
+        self._synth = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="eris-tts")
         self._seq = 0
         self.last_audio_done_at = 0.0
 
@@ -246,13 +247,6 @@ class VoicePlayer:
     def cancel_current(self) -> None:
         with self._gen_lock:
             self._play_gen += 1
-        self._cancel_event.set()
-        try:
-            import sounddevice as sd
-
-            sd.stop()
-        except Exception:
-            pass
 
     def _send_udp(self, addr: tuple[str, int], payload: dict[str, Any]) -> None:
         try:
@@ -276,19 +270,12 @@ class VoicePlayer:
             if callable(on_audio_ready):
                 on_audio_ready(0.0)
             return
-        if interrupt:
-            self.cancel_current()
-            with self._gen_lock:
+        with self._gen_lock:
+            if interrupt:
                 self._play_gen += 1
-                my_gen = self._play_gen
-        else:
-            with self._gen_lock:
-                my_gen = self._play_gen
-        threading.Thread(
-            target=self._speak_worker,
-            args=(segments, turn_id, emotion, language, on_audio_ready, my_gen),
-            daemon=True,
-        ).start()
+            self._output.submit(
+                self._speak_worker, segments, turn_id, emotion, language, on_audio_ready, self._play_gen,
+            )
 
     def _speak_worker(
         self,
@@ -299,38 +286,39 @@ class VoicePlayer:
         on_audio_ready: Any = None,
         gen: int = 0,
     ) -> None:
-        if gen and self._play_gen != gen:
+        if self._play_gen != gen:
             return
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
-        # Start synthesizing segment 0 immediately — even while a prior utterance still holds self._lock!
-        next_future = pool.submit(synthesize_elevenlabs_wav, segments[0], language_hint=language)
+        next_future = self._synth.submit(synthesize_elevenlabs_wav, segments[0], language_hint=language)
         try:
             with self._lock:
-                if gen and self._play_gen != gen:
+                if self._play_gen != gen:
                     return
-                self._cancel_event.clear()
                 total_segs = len(segments)
                 bubble_released = False
                 try:
                     for seg_idx, seg_text in enumerate(segments):
-                        if self._cancel_event.is_set() or (gen and self._play_gen != gen):
+                        if self._play_gen != gen:
                             break
                         t0 = time.monotonic()
                         try:
-                            wav_bytes = next_future.result(timeout=35.0)
+                            while not next_future.done() and time.monotonic() - t0 < 35:
+                                if self._play_gen != gen:
+                                    return
+                                concurrent.futures.wait([next_future], timeout=0.04)
+                            wav_bytes = next_future.result(timeout=0)
                         except Exception as exc:
                             print(f"[Eris][TTS] Segment {seg_idx + 1}/{total_segs} failed: {exc}", flush=True)
-                            if not bubble_released and callable(on_audio_ready) and (not gen or self._play_gen == gen):
+                            if not bubble_released and callable(on_audio_ready) and self._play_gen == gen:
                                 bubble_released = True
                                 on_audio_ready(0.0)
                             break
 
-                        if self._cancel_event.is_set() or (gen and self._play_gen != gen):
+                        if self._play_gen != gen:
                             break
 
                         # Kick off prefetch of segment (seg_idx + 1) BEFORE playing current segment!
-                        if seg_idx + 1 < total_segs and not self._cancel_event.is_set() and (not gen or self._play_gen == gen):
-                            next_future = pool.submit(
+                        if seg_idx + 1 < total_segs and self._play_gen == gen:
+                            next_future = self._synth.submit(
                                 synthesize_elevenlabs_wav,
                                 segments[seg_idx + 1],
                                 language_hint=language,
@@ -346,6 +334,8 @@ class VoicePlayer:
                             flush=True,
                         )
 
+                        if self._play_gen != gen:
+                            break
                         if not bubble_released and callable(on_audio_ready):
                             bubble_released = True
                             try:
@@ -401,8 +391,23 @@ class VoicePlayer:
                             lead_pad = np.zeros(int(sr * 0.030), dtype=np.float32)
                             tail_pad = np.zeros(int(sr * 0.280), dtype=np.float32)
                             padded = np.concatenate([lead_pad, pcm, tail_pad])
-                            sd.play(padded, samplerate=sr, blocking=True)
+                            # Only this worker touches PortAudio, even on barge-in.
+                            block = max(1, sr // 50)
+                            stream = sd.OutputStream(samplerate=sr, channels=1, dtype="float32", blocksize=block)
+                            try:
+                                stream.start()
+                                for offset in range(0, len(padded), block):
+                                    if self._play_gen != gen:
+                                        stream.abort()
+                                        break
+                                    stream.write(padded[offset:offset + block, None])
+                                else:
+                                    stream.stop()
+                            finally:
+                                stream.close()
                         except Exception as sd_exc:
+                            if self._play_gen != gen:
+                                break
                             print(f"[Eris][TTS][WARN] sounddevice failed ({sd_exc}), falling back to winsound", flush=True)
                             try:
                                 import winsound
@@ -413,7 +418,7 @@ class VoicePlayer:
                                 time.sleep(max(0.2, dur_ms / 1000.0))
                 finally:
                     self.last_audio_done_at = time.monotonic()
-                    superseded = bool(gen and self._play_gen != gen)
+                    superseded = bool(self._play_gen != gen)
                     if not bubble_released and not superseded and callable(on_audio_ready):
                         try:
                             on_audio_ready(0.0)
@@ -444,4 +449,4 @@ class VoicePlayer:
                             },
                         )
         finally:
-            pool.shutdown(wait=False)
+            next_future.cancel()

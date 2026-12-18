@@ -20,6 +20,7 @@ import socket
 import threading
 import time
 import uuid
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, Callable
 
@@ -32,6 +33,8 @@ from runtime.ai_orchestrated.personality import PersonalityProfile
 from runtime.ai_orchestrated.state_reducer import StateReducer
 from runtime.body_interaction import evaluate_body_interaction
 from runtime.capabilities.agent_tools import AgentToolsCapability
+from runtime.conversation.lab_play import LabPlay
+from runtime.lab_world import WORLDS
 from runtime.conversation.root_prompt_contract import (
     ELEGANT_SOCIAL_PROMPT,
     ROOT_SYSTEM_CORE,
@@ -41,6 +44,8 @@ from runtime.context_compactor import ContextCompactor
 from runtime.eris_memory import ErisMemory
 from runtime.gemini_tool_worker import GeminiToolWorker
 from runtime.proactive_watcher import ProactiveWatcher
+from runtime.study_orchestrator.conductor import encode_voice_brief
+from runtime.study_orchestrator.lesson import LESSON_PROMPT, LESSON_TOOL, prepare_request, speak_lesson
 from runtime.voice_player import VoicePlayer
 
 
@@ -139,6 +144,11 @@ class ErisCleanRuntime:
         self._history_path = self.home / "recent_history.json"
         self._history: list[dict[str, Any]] = self._load_history()
         self._last_stage_event_at: float = 0.0
+        self._lab_play = LabPlay()
+        self._lab_run = ""
+        self._lab_voice_run = ""
+        self._study_session_active: bool = False
+        self._lesson_token = ""
         self._turn_counter = 0
         self._continuation_gen = 0
         self._stop = threading.Event()
@@ -512,50 +522,85 @@ class ErisCleanRuntime:
             mem_lines = "\n".join(f"- [{r['kind']}] {r['content']}" for r in recalled)
             parts.append(f"[KÝ ỨC LIÊN QUAN]\n{mem_lines}")
 
-        if self._active_study_notes and (time.monotonic() - float(self._active_study_notes.get("ts", 0.0))) <= 600.0:
-            study_facts = str(self._active_study_notes.get("facts") or "").strip()
-            if study_facts:
-                parts.append(
-                    "[TÀI LIỆU / TRANG ĐANG MỞ SẴN TRÊN BÀN (dùng ngay để giảng tiếp, KHÔNG cần gọi lại worker nếu câu trả lời đã nằm ở đây)]\n"
-                    + study_facts[:1800]
-                )
-
+        self._lesson_token = ""
+        pdf_active = False
         tools = [t.name for t in self.agent_tools_capability.registry.list_tools()]
-        # Inject live Study Board brief (<1.8 KB) whenever Study Board or background triage is active
-        if "mcp_eris_stage_study_brief" in tools:
+        self._lab_run = ""
+        self._lab_play.enabled = all("mcp_eris_stage_" + name in tools for name in ("lab_state", "stage_show", "lab_action"))
+        self._lab_play.active = ""
+        if "mcp_eris_stage_lab_state" in tools:
+            parts.append(
+                '[THÍ NGHIỆM CHUNG] kind=move, stage_cues=[{"op":"play","scene":"bridge","mode":"versus"}]. '
+                'Trò có bridge (cầu), collision (xe), orbit (vệ tinh), wrecking_ball (phá tường). '
+                'Cầu mặc định đấu khi rủ chơi. Chọn mode cooperation nếu cùng cứu, challenge nếu tự thử, '
+                'teaching khi học, experiment khi đo, freeplay khi nghịch. '
+                'op=show mở lại từ đầu, op=lab thao tác trong cảnh hiện tại. Bỏ study khi chuyển sang chơi. '
+                'Khi chơi, nói đúng một câu ngắn, speech_ja cũng ngắn. Gợi việc cụ thể cho chủ làm.'
+            )
+            try:
+                lab = json.loads(self.agent_tools_capability.registry.execute("mcp_eris_stage_lab_state", {}))
+                if lab and lab.get("run"):
+                    self._lab_run = lab["run"]
+                    self._lab_play.active = lab["scene"]
+                    self._study_session_active = False
+                    parts.append(
+                        "[SỐ ĐO THÍ NGHIỆM] " + json.dumps(lab, ensure_ascii=False)
+                        + '\nĐọc world để chọn nước đi. Ví dụ {"op":"lab","action":"place","target":"crate_1","x":-205,"y":-35}. '
+                        'Có pause/resume/undo/reset và point, grab, move, release, place (kéo rồi thả), cancel. '
+                        "view.objects là các vật hiện có và [x,y] từ tâm, phải và xuống là chiều dương. "
+                        "view.user và view.eris ghi xy, hover (trỏ), holding (cầm). Ưu tiên holding, rồi hover "
+                        "nếu người dùng nói 'cái này'. Không suy đoán ý định từ việc rê chuột. "
+                        "Dùng đúng target từ objects. joint_N chỉ point hoặc cut, planet chỉ point. "
+                        "Giữ tối đa 12 giây. Nhường vật người dùng đang cầm, có thể đồng thời kéo vật khác. "
+                        "last_event là thao tác của họ, receipt là kết quả lệnh của em. Nếu bị giành, vật rơi "
+                        "hoặc cầu đứt, bỏ bước cũ và tính lại theo số đo mới. Không tự giành lại. "
+                        "Dùng after=may_continue khi cần quan sát kết quả trước khi chọn bước tiếp. "
+                        "Chỉ status=done xác nhận hoàn tất. "
+                        "Chỉ kết luận khi sample hiện có, pending rỗng và settled không phải false. Nếu chưa ổn định, chỉ dự đoán. "
+                        "reflex là lần cứu cục bộ gần nhất. Không lặp lại. Tôn trọng mode và defend, chỉ reset khi được nhờ."
+                    )
+            except Exception as exc:
+                print(f"[Eris][Lab] Cannot read lab state: {exc}", flush=True)
+        # Keep a background PDF from taking over the physics lesson.
+        if not self._lab_run and "mcp_eris_stage_study_brief" in tools:
             try:
                 raw_brief = self.agent_tools_capability.registry.execute("mcp_eris_stage_study_brief", {})
                 brief_obj = json.loads(raw_brief)
                 if isinstance(brief_obj, dict) and (
                     brief_obj.get("doc_title")
+                    or (brief_obj.get("user_viewing") or {}).get("pdf_filename")
                     or brief_obj.get("worker_status") not in {"", "idle", None}
                     or brief_obj.get("ready_inbox")
                 ):
+                    if (brief_obj.get("user_viewing") or {}).get("pdf_filename"):
+                        self._study_session_active = True
+                        pdf_active = True
+                        if LESSON_TOOL in tools:
+                            self._lesson_token = (brief_obj.get("lesson") or {}).get("token", "")
                     parts.append(
                         "[ERIS STUDY BOARD & BACKGROUND WORKER]\n"
-                        + json.dumps(brief_obj, ensure_ascii=False)[:1850]
+                        + encode_voice_brief(brief_obj)
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[Eris][StudyBrief] Cannot read desk state: {exc}", flush=True)
+                parts.append("Không đọc được trạng thái Desk. Chưa thể xác nhận trang hoặc đoạn được tô sáng.")
 
+        if not self._lab_run and not pdf_active and self._active_study_notes:
+            age = time.monotonic() - float(self._active_study_notes.get("ts", 0))
+            facts = str(self._active_study_notes.get("facts") or "").strip()
+            if facts and age <= 600:
+                parts.append("[TÀI LIỆU / TRANG ĐANG MỞ SẴN TRÊN BÀN]\n" + facts[:1800])
+        if self._lesson_token:
+            parts.append(LESSON_PROMPT)
+        else:
+            parts.append("Dùng stage_cues để mở tài liệu, ví dụ {\"op\":\"open_pdf\",\"path\":\"...\",\"page\":1}.")
+        visible_tools = [name for name in tools if name != LESSON_TOOL]
         parts.append(
             "[CÔNG CỤ AGENT HIỆN ĐẠI (Gemini Tool Worker & agent_tools)]\n"
-            f"Danh sách tool thật: {', '.join(tools)}\n"
-            "- **BẢNG TRỰC QUAN & MÔ PHỎNG (Eris Interactive Stage):** "
-            "KHÔNG BAO GIỜ đọc bảng Markdown `|...|` dài hoặc code dài vào `say`/`speech_ja` (vừa tốn TTS vừa khó nghe). "
-            "Khi người dùng gửi nhiều link/nguồn cần tổng hợp, xin 'làm bảng lên màn hình', hoặc hỏi Toán/Vật lý trực quan, "
-            "hãy gọi trực tiếp `mcp_eris_stage_study_synthesize_sources`, `mcp_eris_stage_study_from_clipboard` (khi user bảo 'xem cái tôi vừa copy'), `mcp_eris_stage_study_load_doc`, hoặc `mcp_eris_stage_stage_show` "
-            "(pendulum/projectile/wave/function_plot/custom_html) để TỰ BUNG BẢNG NỔI LÊN MÀN HÌNH, rồi trong `say` chỉ nói ngắn 1–2 câu (~15–35 từ) dẫn sang bảng để TTS phản hồi tức thì.\n"
-            "- **NHỊP ĐÔI NON-BLOCKING & SƯ PHẠM 3 TẦNG (KHI HỌC TÀI LIỆU DÀY):** "
-            "Khi người dùng đưa file sách/tài liệu dày (vd PDF 100–400 trang) hoặc kêu ngợp/lười đọc, **KHÔNG dùng `delegate_tools` khóa máy chờ** — "
-            "hãy trả về `kind=\"move\"` NGAY LẬP TỨC để nói chuyện hạ nhiệt + hỏi han chân thật, đồng thời kẹp `stage_cues` chạy ngầm song song:\n"
-            "  • `{\"op\":\"dispatch_triage\",\"path_or_text\":\"<đường dẫn file>\"}` (lọc 3 tầng 10/20/70 & tự tạo file `.md` sổ tay thật ở nền)\n"
-            "  • `{\"op\":\"update_contract\",\"purpose\":\"...\",\"deadline\":\"...\",\"prior_level\":\"...\",\"energy\":\"overwhelmed|tired|normal|focused\"}` (khi user vừa kể mục tiêu/nền tảng — TUYỆT ĐỐI không nói mồm 'tôi ghi lại rồi' mà quên kẹp cue này!)\n"
-            "  • `{\"op\":\"patch_note\",\"title\":\"...\",\"content\":\"...\",\"tag\":\"trap|rule|gap_fix|summary\"}` (khi chốt 1 bẫy/quy tắc hay vào file `.md` sổ tay)\n"
-            "  • `{\"op\":\"progress_topic\",\"topic_id\":\"core_1\",\"status\":\"discussing|understood\",\"user_own_words\":\"...\"}` (lưu cách user tự hiểu & tự prefetch cục lõi tiếp theo)\n"
-            "Khi giảng, tách rõ **3 tầng**: chỉ cùng đào sâu **10% lõi bản chất** (*cơn đau thực tế → lời giải*), chiếu **20% bản đồ** lên Stage, còn **70% chi tiết lặt vặt** thì trấn an người học khỏi cần nhớ vì đã gom sẵn số trang vào file `.md` sổ tay.\n"
-            "- **ĐẠO DIỄN ĐỒNG BỘ GIỌNG NÓI (`stage_cues`):** Ngoài các op học tập trên, `stage_cues` còn hỗ trợ `spotlight`, `update`, `ask`, `show`, `hide` kèm `delay_ms` để hình ảnh đổi đúng nhịp câu nói.\n"
-            "- Khi nhận `[STAGE_EVENT]` hoặc `[WORKER_MILESTONE]`, phản hồi NGAY trong 1–2 câu ngắn tự nhiên đúng sự kiện đó.\n"
+            f"Danh sách tool thật: {', '.join(visible_tools)}\n"
+            "Với PDF đang mở, ưu tiên study. Các thao tác bổ sung trong stage_cues gồm "
+            "tab (pdf, concept, notebook, lab), patch_note (title, content, tag) và scout (scope, angle).\n"
+            "- Khi có bảng/thẻ kiến thức trên Desk, lời `say` chỉ giữ gọn 1–3 câu dẫn tự nhiên (dùng `after=\"wait_user\"`, không spam `continue_self`).\n"
             "- Bạn đang chạy TRỰC TIẾP trên chính máy Windows local của người dùng (ổ C:\\...). "
             "Khi người dùng đưa đường dẫn trên máy (kể cả `file:///...` hay file `.pdf`), bạn với tới và đọc được bình thường "
             "(KHÔNG xin `run_shell` nếu chỉ cần xem/đọc file, và KHÔNG nói 'đường dẫn trên máy bạn không với tới được').\n"
@@ -566,19 +611,17 @@ class ErisCleanRuntime:
             'chỉ gọi trực tiếp {"kind":"use_capability","capability":"agent_tools","arguments":{"tool":"<tên>","args":{...}}} cho tác vụ đơn lẻ 1 bước '
             '(nếu tự đọc PDF phải dùng `search_files` lấy số trang trước rồi mới gọi `read_file` kèm `start_page`/`end_page`). '
             'Sau khi có `[GEMINI WORKER FACTS]`, nhớ nối tiếp tự nhiên với câu `preamble`/câu chêm bạn vừa nói, không lặp lại.\n'
-            '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>","after":"wait_user|may_continue|continue_self","inner":{"meaning":"neutral|warmth|hurt|threat|jealousy|teasing|repair","open_loop":"<việc chủ đang làm dở nếu có, trống nếu không>","mood_deltas":{"social_safety":0,"anxiety_tension":0}}} (inner giúp cập nhật tâm lý thật và việc dang dở trong StateReducer).\n'
+            '- Khi trả lời người dùng, trả về JSON: {"kind":"move","say":"...","speech_ja":"...","delivery":"<biểu cảm>","after":"wait_user|may_continue|continue_self","stage_cues":[],"inner":{"meaning":"neutral|warmth|hurt|threat|jealousy|teasing|repair","open_loop":"<việc chủ đang làm dở nếu có, trống nếu không>","mood_deltas":{"social_safety":0,"anxiety_tension":0}}} Khi có StudyContext, thêm trường study cho mỗi lượt học.\n'
             "- TUYỆT ĐỐI KHÔNG viết hành động trong dấu `*...*` (như `*thở dài*`, `*nghiêng đầu*`) vào `say` hay `speech_ja` — Live2D tự diễn biểu cảm rồi. "
             "Giữ câu nói ngắn gọn tự nhiên như chat thật (1–3 câu), LUÔN điền `speech_ja` bằng tiếng Nhật khớp ý `say`.\n"
             '- NHỊP NÓI ĐA LƯỢT (after): Dùng `after="continue_self"` khi muốn nói tiếp ngay 1 ý phụ/nhấn mạnh sau khi nói xong câu này (như kiểu "À mà khoan…"), '
             'hoặc `after="may_continue"` nếu muốn đợi vài giây rồi chêm thêm 1 câu ngắn nếu user chưa đáp; bình thường dùng `after="wait_user"`.\n'
-            "- CẦM TAY CHỈ VIỆC KHI GIẢNG TÀI LIỆU / CODE: Đừng tuôn một sớ dài hay liệt kê khô như sách giáo khoa. "
-            "Hãy kéo người dùng ngồi học cùng như người thật: chỉ đích danh trang/đoạn vừa đọc thật từ worker "
-            "(kiểu: \"Mở trang 173 ra đi, nhìn ngay câu đầu về IoC nè…\"), giảng gọn **1 ý cốt lõi thật sáng** bằng ví dụ đời thường hoặc cách nói trúng tim interviewer, "
-            "rồi hỏi nhẹ để người dùng theo nhịp (\"Nắm được khúc này chưa, để tôi lật tiếp sang trang 175 nói vụ vòng đời Bean?\"). "
-            "Nếu có 2 nhịp rõ (1 nhịp chỉ trang/gọi chú ý + 1 nhịp giảng ý chính), ưu tiên tách bằng `after=\"continue_self\"` để nghe tự nhiên như nói chuyện thật.\n"
+            "- Khi dạy, giải thích một ý và chờ phản hồi. Chỉ dùng số trang từ dữ liệu đã kiểm chứng.\n"
             "- ĐA DẠNG BIỂU CẢM: Đừng lặp mãi `teehee`! Chọn đúng cảm xúc thật của câu nói "
             "(calm, warm, curious, smirk_minor, smirk_disdain, lazy_deadpan, blush_affection, angry_pout, sad_empathy, crying_tears, yan_warning)."
         )
+        if self._lab_play.enabled:
+            parts.append(self._lab_play.prompt())
         return "\n\n".join(parts)
 
     def _call_llm(self, messages: list[dict[str, Any]]) -> str:
@@ -747,22 +790,90 @@ class ErisCleanRuntime:
 
         threading.Thread(target=_run_tts, daemon=True).start()
 
-    def _schedule_stage_cues(self, cues: list[dict[str, Any]], *, expected_gen: int) -> None:
+    def _prepare_pdf_speech(
+        self, cues: list[dict[str, Any]], say: str, speech_ja: str,
+    ) -> tuple[str, str]:
+        """Compatibility adapter for legacy stage_cues without a structured study intent."""
+        registry = self.agent_tools_capability.registry
+        pdf_cues = [cue for cue in cues if str(cue.get("op", "")).strip().lower() in {"open_pdf", "highlight"}]
+        cues[:] = [cue for cue in cues if cue not in pdf_cues]
+        # A model can announce a highlight without emitting the matching tool call.
+        claims_mark = self._study_session_active and re.search(
+            r"\b(?:tôi|mình|đã|đây)[,\s]+(?:đã |vừa |đang )?(?:quét sáng|bôi sáng|tô sáng|highlight)\b",
+            say, re.IGNORECASE,
+        )
+        if claims_mark and not any(c.get("quote") or c.get("highlight_quote") for c in pdf_cues):
+            quoted = re.search(r'["“]([^"”\n]{2,150})["”]', say)
+            if not quoted:
+                return ("Tôi chưa xác nhận được đoạn cần tô sáng.", "強調する箇所をまだ確認できていません。")
+            if pdf_cues:
+                pdf_cues[-1]["quote"] = quoted.group(1)
+            else:
+                pdf_cues.append({"op": "highlight", "quote": quoted.group(1)})
+        for cue in pdf_cues[:4]:
+            op = str(cue["op"]).strip().lower()
+            tool = "mcp_eris_stage_desk_" + op
+            if registry.get(tool) is None:
+                if not self._study_session_active:
+                    continue
+                return "Tôi chưa kết nối được với trình đọc PDF.", "PDFビューアに接続できません。"
+            args = {k: v for k, v in cue.items() if k not in {"op", "delay_ms"}}
+            args["wait_render"] = True
+            try:
+                result = json.loads(registry.execute(tool, args))
+                if not isinstance(result, dict):
+                    raise ValueError("Invalid Desk receipt")
+            except Exception as exc:
+                print(f"[Eris][DeskCue] {op} failed: {exc}", flush=True)
+                result = {}
+            page = result.get("page")
+            status = result.get("render_status")
+            error = result.get("error")
+            print(f"[Eris][DeskCue] {op} page={page} render={status} error={error}", flush=True)
+            if error in {"quote_not_found", "invalid_quote"}:
+                return ("Tôi chưa tìm thấy đúng cụm đó trong các trang vừa kiểm tra. Mình đọc theo chữ trên trang trước nhé.",
+                        "確認したページにその表現が見つかりません。今のページに沿って読みましょう。")
+            if status == "pending" and page:
+                return (f"Tôi đã yêu cầu mở trang {page}, đang chờ trình đọc xác nhận.",
+                        f"{page}ページの表示を待っています。")
+            if not page or status != "rendered":
+                return ("Tôi chưa xác nhận được trang PDF đang hiển thị. Để mình kiểm tra lại nhé.",
+                        "PDFのページが表示されたか、まだ確認できていません。")
+            quote = str(args.get("quote") or args.get("highlight_quote") or "").strip()
+            if not result.get("ok") or (quote and not result.get("highlighted")):
+                return (f"Trang {page} đã mở, nhưng tôi chưa tô được đoạn đó.",
+                        f"{page}ページを開きましたが、該当箇所を強調できませんでした。")
+            spoken_pages = re.findall(r"\btrang\s+(\d+)\b", say, re.IGNORECASE)
+            inconsistent = len(spoken_pages) == 1 and int(spoken_pages[0]) != page
+            if quote and (inconsistent or page != result.get("requested_page", args.get("page", page))):
+                return (f"Tôi nhầm trang rồi. Tôi đã tô sáng “{quote[:100]}” ở trang {page}.",
+                        f"ページを間違えました。{page}ページの該当箇所を強調しました。")
+        return say, speech_ja
+
+    def _schedule_stage_cues(
+        self, cues: list[dict[str, Any]], *, expected_gen: int, lab_run: Future[str] | None = None,
+    ) -> Future[str]:
         """Fire Stage UI actions synchronized to speech playback start (JARVIS choreography)."""
-        if not cues:
-            return
+        if lab_run is None:
+            lab_run = Future()
+            lab_run.set_result(self._lab_run)
         op_to_tool = {
+            "concept": "mcp_eris_stage_desk_show_concept",
+            "tab": "mcp_eris_stage_desk_switch_tab",
             "spotlight": "mcp_eris_stage_study_spotlight",
             "update": "mcp_eris_stage_stage_update",
             "ask": "mcp_eris_stage_stage_ask",
             "show": "mcp_eris_stage_stage_show",
+            "lab": "mcp_eris_stage_lab_action",
             "hide": "mcp_eris_stage_stage_hide",
             "dispatch_triage": "mcp_eris_stage_study_dispatch_triage",
+            "scout": "mcp_eris_stage_study_dispatch_scout",
             "update_contract": "mcp_eris_stage_study_update_contract",
             "patch_note": "mcp_eris_stage_study_patch_note",
             "progress_topic": "mcp_eris_stage_study_progress_topic",
             "consume_inbox": "mcp_eris_stage_study_consume_inbox",
         }
+        batches: dict[float, list[tuple[str, str, dict[str, Any]]]] = {}
         for raw_cue in cues[:4]:
             if not isinstance(raw_cue, dict):
                 continue
@@ -773,22 +884,42 @@ class ErisCleanRuntime:
             delay_sec = max(0.0, min(12.0, float(raw_cue.get("delay_ms", 0) or 0) / 1000.0))
             tool_args = {k: v for k, v in raw_cue.items() if k not in {"op", "delay_ms"}}
 
-            def _run(_tn: str = tool_name, _args: dict[str, Any] = tool_args, _gen: int = expected_gen) -> None:
-                if self._stop.is_set() or self._continuation_gen != _gen:
+            batches.setdefault(0.0 if delay_sec <= 0.01 else delay_sec, []).append((op, tool_name, tool_args))
+
+        # Keep commands on the same beat ordered, especially show → configure → launch.
+        def run_batch(batch: list[tuple[str, str, dict[str, Any]]], run: Future[str]) -> None:
+            for op, name, args in batch:
+                if self._stop.is_set() or self._continuation_gen != expected_gen:
                     return
                 try:
-                    self.agent_tools_capability.registry.execute(_tn, _args)
+                    if op == "lab":
+                        args["run"] = run.result(timeout=3)
+                        if not args["run"] or self._continuation_gen != expected_gen:
+                            return
+                    result = self.agent_tools_capability.registry.execute(name, args)
+                    if op == "lab" and not json.loads(result).get("ok"):
+                        print(f"[Eris][Lab] Stopped cue batch: {str(result)[:140]}", flush=True)
+                        return
+                    if op == "show" and args.get("scene") in WORLDS:
+                        run.set_result(json.loads(result).get("run", ""))
+                    print(f"[Eris][DeskCue] op={op} args={json.dumps(args, ensure_ascii=False)[:140]} -> {str(result)[:120]}", flush=True)
                 except Exception as exc:
-                    print(f"[Eris][Choreo][WARN] {_tn}: {exc}", flush=True)
+                    print(f"[Eris][Choreo][WARN] {name}: {exc}", flush=True)
+                    if op in ("show", "lab"):
+                        return
 
-            if delay_sec <= 0.01:
-                threading.Thread(target=_run, daemon=True).start()
-            else:
-                t = threading.Timer(delay_sec, _run)
-                t.daemon = True
-                t.start()
+        for delay_sec, batch in sorted(batches.items()):
+            # Delayed actions belong to the run opened by this turn, even if speech starts later.
+            if any(op == "show" and args.get("scene") in WORLDS for op, _, args in batch):
+                lab_run = Future()
+            t = threading.Timer(delay_sec, run_batch, args=(batch, lab_run))
+            t.daemon = True
+            t.start()
+        return lab_run
 
-    def _schedule_continuation(self, *, after_mode: str, delay_sec: float, depth: int) -> None:
+    def _schedule_continuation(
+        self, *, after_mode: str, delay_sec: float, depth: int, lab_run: Future[str] | None = None,
+    ) -> None:
         if depth >= 2 or after_mode not in {"continue_self", "may_continue"}:
             return
         gen = self._continuation_gen
@@ -804,6 +935,25 @@ class ErisCleanRuntime:
                 "Nếu có 1 câu chêm ngắn tự nhiên thì nói (after=wait_user), không thì trả {\"kind\":\"no_reply\"}."
             )
             try:
+                if lab_run is not None:
+                    # Wait locally for motion receipts. Never poll the language model.
+                    run = lab_run.result(timeout=3)
+                    for _ in range(25):
+                        if not run or self._stop.is_set() or gen != self._continuation_gen:
+                            return
+                        state = json.loads(self.agent_tools_capability.registry.execute("mcp_eris_stage_lab_state", {}))
+                        if state.get("run") != run:
+                            return
+                        if (state.get("sample") and not state.get("pending")
+                                and state["sample"].get("settled", True)):
+                            break
+                        self._stop.wait(0.2)
+                    else:
+                        return
+                    cue = (
+                        "[CONTINUATION_DUE] Đọc lại view, số đo và receipt của thí nghiệm. So với dự đoán trước, "
+                        "điều chỉnh bước tiếp nếu cần. Nhường người đang cầm vật. Nếu không còn gì cần làm, dùng no_reply."
+                    )
                 self.process_chat_turn(cue, proactive=True, continuation_depth=depth + 1, expected_gen=gen)
             except Exception as exc:
                 print(f"[Eris][Continue][WARN] {exc}", flush=True)
@@ -820,21 +970,28 @@ class ErisCleanRuntime:
         proactive: bool = False,
         continuation_depth: int = 0,
         expected_gen: int | None = None,
+        expected_lab: str = "",
     ) -> dict[str, Any]:
         with self._turn_lock:
             if expected_gen is not None and self._continuation_gen != expected_gen:
+                return {"turn_id": "", "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": []}
+            # Silence Discipline: never let random ProactiveWatcher signals hijack an active study session!
+            idle_signal = proactive and user_text.lstrip().startswith(("[AUTONOMOUS_SIGNAL]", "[AUTONOMOUS_SIGNAL:"))
+            if idle_signal and (self._study_session_active or self._lab_play.waiting()):
                 return {"turn_id": "", "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": []}
             turn_id = f"turn_{uuid.uuid4().hex[:8]}"
             if not proactive:
                 self._continuation_gen += 1
                 self.proactive_watcher.mark_user_activity()
+                self._lab_voice_run = ""
                 self.voice.cancel_current()
-                # Auto-dispatch non-blocking background triage if user drops a local PDF/DOCX file path
+                # Auto-dispatch non-blocking background triage & pop up real PDF Focus Desk immediately!
                 if self.agent_tools_capability.registry.get("mcp_eris_stage_study_dispatch_triage") is not None:
                     m_doc = re.search(r'(?:"([^"]+\.(?:pdf|docx))"|([A-Za-z]:\\[^\s"]+\.(?:pdf|docx)))', user_text, re.IGNORECASE)
                     if m_doc:
                         cand_path = (m_doc.group(1) or m_doc.group(2) or "").strip()
                         if cand_path and Path(cand_path).is_file():
+                            self._study_session_active = True
                             try:
                                 self.agent_tools_capability.registry.execute(
                                     "mcp_eris_stage_study_dispatch_triage",
@@ -858,6 +1015,8 @@ class ErisCleanRuntime:
                 {"role": "user", "content": user_text},
             ]
 
+            if expected_lab and expected_lab != self._lab_run:
+                return {"turn_id": turn_id, "say": "", "no_reply": True, "tool_events": []}
             say_text = ""
             speech_ja = ""
             delivery = force_expression or ""
@@ -867,6 +1026,8 @@ class ErisCleanRuntime:
             tool_events: list[dict[str, Any]] = []
             yapped_lines: list[str] = []
             stage_cues: list[dict[str, Any]] = []
+            invitation = ""
+            study: dict[str, Any] = {}
 
             for _step in range(4):
                 try:
@@ -880,7 +1041,11 @@ class ErisCleanRuntime:
                     after_mode = "wait_user"
                     break
                 parsed = self._extract_json(raw)
+                if self._lesson_token and parsed and parsed.get("intent") and parsed.get("kind") in (None, "move"):
+                    parsed = {**parsed, "kind": "move", "study": parsed}
                 if parsed and parsed.get("kind") == "no_reply":
+                    if not proactive:
+                        self._lab_play.remember("", [])
                     return {"turn_id": turn_id, "say": "", "expression": self._current_expression(), "no_reply": True, "tool_events": tool_events}
                 if parsed and parsed.get("kind") == "delegate_tools":
                     task_desc = str(parsed.get("task") or user_text).strip()
@@ -951,6 +1116,21 @@ class ErisCleanRuntime:
                     worker_done.set()
                     tool_events.extend(w_res.get("tool_events") or [])
                     facts = str(w_res.get("facts") or "").strip()
+                    # Auto-bind any real .pdf discovered by Gemini Worker straight into Focus Desk!
+                    if self.agent_tools_capability.registry.get("mcp_eris_stage_study_dispatch_triage") is not None:
+                        blob = facts + "\n" + json.dumps(w_res.get("tool_events") or [], ensure_ascii=False)
+                        m_pdf = re.search(r'([A-Za-z]:\\[^"\r\n*?|<>]+\.pdf)', blob, re.IGNORECASE)
+                        if m_pdf:
+                            found_pdf = m_pdf.group(1).strip().strip("`'\". )")
+                            if Path(found_pdf).is_file():
+                                self._study_session_active = True
+                                try:
+                                    self.agent_tools_capability.registry.execute(
+                                        "mcp_eris_stage_study_dispatch_triage",
+                                        {"path_or_text": found_pdf},
+                                    )
+                                except Exception:
+                                    pass
                     if w_res.get("status") == "ok" and len(facts) >= 25:
                         self._active_study_notes = {
                             "task": task_desc[:180],
@@ -982,6 +1162,9 @@ class ErisCleanRuntime:
 
                 if parsed and parsed.get("kind") == "use_capability":
                     args = parsed.get("arguments") or {}
+                    if args.get("tool") == LESSON_TOOL:
+                        messages.append({"role": "user", "content": "Hãy dùng study trong move cho lượt học."})
+                        continue
                     res = self.agent_tools_capability.invoke_for_root(
                         arguments=args,
                         event=None,
@@ -1003,6 +1186,19 @@ class ErisCleanRuntime:
                         inner_state = parsed.get("inner")
                     if isinstance(parsed.get("stage_cues"), list):
                         stage_cues = [c for c in parsed["stage_cues"] if isinstance(c, dict)]
+                    requested = parsed.get("study") or next((c for c in stage_cues if c.get("intent")), {})
+                    stage_cues, invitation = self._lab_play.resolve(
+                        stage_cues, reply="" if requested else user_text, proactive=proactive,
+                        idle=idle_signal,
+                    )
+                    if invitation:
+                        after_mode = "wait_user"
+                        requested = {}
+                    opening_lab = any(c.get("op") == "show" and c.get("scene") in WORLDS for c in stage_cues)
+                    if self._lesson_token and not opening_lab and isinstance(requested, dict) and requested:
+                        study = prepare_request(requested, self._lesson_token, "" if proactive else user_text)
+                        stage_cues = [c for c in stage_cues if c.get("op") in {"patch_note", "consume_inbox"}]
+                        after_mode = "wait_user"
                 elif isinstance(parsed, dict) and parsed.get("kind"):
                     # Guard against unsupported LLM JSON kinds (e.g. `continue_thinking`) leaking raw JSON into speech
                     say_text = str(parsed.get("say") or parsed.get("message") or "").strip()
@@ -1014,6 +1210,12 @@ class ErisCleanRuntime:
                     say_text = raw.strip()
                 break
 
+            if expected_gen is not None and self._continuation_gen != expected_gen:
+                return {"turn_id": turn_id, "say": "", "no_reply": True, "tool_events": tool_events}
+            if study:
+                say_text, speech_ja = speak_lesson(self.agent_tools_capability.registry, study, say_text, speech_ja)
+            else:
+                say_text, speech_ja = self._prepare_pdf_speech(stage_cues, say_text, speech_ja)
             say_text = self._clean_bubble_text(say_text)
             speech_ja = self._clean_bubble_text(speech_ja)
             # Layer 2 Safety Net: auto-extract any Markdown table / fenced code block to Interactive Stage
@@ -1061,10 +1263,11 @@ class ErisCleanRuntime:
                 )
             now_ts = time.time()
             is_internal_cue = proactive or user_text.lstrip().startswith(
-                ("[CONTINUATION_DUE]", "[AUTONOMOUS_SIGNAL]", "[STAGE_EVENT]", "[WORKER_MILESTONE]")
+                ("[CONTINUATION_DUE]", "[AUTONOMOUS_SIGNAL]", "[STAGE_EVENT", "[WORKER_MILESTONE]")
             )
             if not is_internal_cue:
                 self._history.append({"role": "user", "content": user_text, "ts": now_ts})
+            self._lab_play.remember(invitation if say_text else "", stage_cues)
             self._history.append({"role": "assistant", "content": say_text, "ts": now_ts})
             if len(self._history) > 24:
                 overflow = self._history[:-16]
@@ -1082,10 +1285,25 @@ class ErisCleanRuntime:
                 flush=True,
             )
 
+            immediate_cues = [c for c in stage_cues if float(c.get("delay_ms", 0) or 0) <= 10]
+            delayed_cues = [c for c in stage_cues if float(c.get("delay_ms", 0) or 0) > 10]
+            cue_gen = self._continuation_gen
+            lab_run = self._schedule_stage_cues(immediate_cues, expected_gen=cue_gen)
+
+            lab_turn = bool(self._lab_run or any(c.get("op") == "show" and c.get("scene") in WORLDS for c in stage_cues))
+            if lab_turn:
+                def track_voice(future: Future[str]) -> None:
+                    if cue_gen == self._continuation_gen and not future.cancelled():
+                        self._lab_voice_run = future.result()
+                lab_run.add_done_callback(track_voice)
+
             def _emit_speech_bubble(dur_ms: float = 0.0) -> None:
+                if lab_turn and self._continuation_gen != cue_gen:
+                    return
                 self.emit_live2d("speaking", emotion=final_expr, turn_id=turn_id, status_label="Eris đang phát ngôn…")
-                if stage_cues:
-                    self._schedule_stage_cues(stage_cues, expected_gen=self._continuation_gen)
+                active_run = lab_run
+                if delayed_cues:
+                    active_run = self._schedule_stage_cues(delayed_cues, expected_gen=cue_gen, lab_run=lab_run)
                 self.send_udp(
                     self.godot_addr,
                     {
@@ -1097,13 +1315,19 @@ class ErisCleanRuntime:
                         "audio_duration_ms": dur_ms,
                     },
                 )
-                if after_mode in {"continue_self", "may_continue"} and continuation_depth < 2:
+                max_cont = 0 if self._study_session_active else 2
+                if after_mode in {"continue_self", "may_continue"} and continuation_depth < max_cont:
                     if after_mode == "continue_self":
                         # Prefetch & synth beat 2 while beat 1 is still playing so voice queues with ~0s gap!
                         delay = 1.5 if self.enable_tts else 0.4
                     else:
                         delay = (dur_ms / 1000.0) + 3.8
+                    lab_steps = [c for c in stage_cues if c.get("op") == "lab" or
+                                 (c.get("op") == "show" and c.get("scene") in WORLDS)]
+                    if lab_steps:
+                        delay = max(delay, 2.0 + min(12.0, max(float(c.get("delay_ms") or 0) for c in lab_steps) / 1000))
                     self._schedule_continuation(
+                        lab_run=active_run if lab_steps else None,
                         after_mode=after_mode,
                         delay_sec=delay,
                         depth=continuation_depth,
@@ -1125,6 +1349,11 @@ class ErisCleanRuntime:
                     tts_text, tts_lang = speech_ja, "ja"
                 else:
                     tts_text, tts_lang = say_text, "vi"
+                if lab_turn:
+                    if cue_gen != self._continuation_gen:
+                        return {"turn_id": turn_id, "say": "", "no_reply": True, "tool_events": tool_events}
+                    if proactive or stage_cues:
+                        tts_text = re.split(r"(?<=[。！？!?])|(?<=\.)\s+", tts_text, maxsplit=1)[0]
                 self.voice.speak_async(
                     tts_text,
                     turn_id=turn_id,
@@ -1209,12 +1438,25 @@ class ErisCleanRuntime:
                 self._continuation_gen += 1
                 threading.Thread(target=self.process_chat_turn, args=(text,), daemon=True).start()
             return
+        if mtype == "lab_activity":
+            detail = msg.get("detail")
+            if not isinstance(detail, dict) or not detail.get("run"):
+                return
+            if detail["run"] in (self._lab_voice_run, self._lab_run):
+                self._continuation_gen += 1
+                if detail["run"] == self._lab_voice_run:
+                    self.voice.cancel_current()
+                    self._lab_voice_run = ""
+            self.emit_live2d("studio_cue", emotion="concerned" if detail.get("broken") else "curious",
+                             motion="glance_left")
+            return
         if mtype == "stage_event":
             now = time.monotonic()
-            if now - self._last_stage_event_at < 3.0:
-                return
-            self._last_stage_event_at = now
             ev = str(msg.get("event") or "interaction").strip()
+            if ev != "lab":
+                if now - self._last_stage_event_at < 3.0:
+                    return
+                self._last_stage_event_at = now
             summary = str(msg.get("summary") or "").strip()
             detail = msg.get("detail") if isinstance(msg.get("detail"), dict) else {}
             directive = str(detail.get("directive") or "").strip()
@@ -1223,13 +1465,17 @@ class ErisCleanRuntime:
                 + (f" | Gợi ý sư phạm: {directive}" if directive else "")
                 + " — Hãy phản hồi ngắn gọn 1–2 câu thật tự nhiên ngay lúc này."
             )
+            if ev == "lab":
+                cue += " Xem vị trí mới nhất trước khi thao tác, có thể dùng no_reply nếu họ đang tự thử."
             expr = "concerned" if ev == "user_confused" else "warm" if ev == "drill_graded" else "curious"
             self.emit_live2d("studio_cue", emotion=expr, motion="glance_left")
             self._continuation_gen += 1
             threading.Thread(
                 target=self.process_chat_turn,
                 args=(cue,),
-                kwargs={"force_expression": expr},
+                kwargs={"force_expression": expr, "proactive": ev == "lab",
+                        "expected_gen": self._continuation_gen if ev == "lab" else None,
+                        "expected_lab": str(detail.get("run") or "") if ev == "lab" else ""},
                 daemon=True,
             ).start()
             return

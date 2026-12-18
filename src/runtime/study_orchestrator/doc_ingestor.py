@@ -84,6 +84,120 @@ _CHAPTER_RE = re.compile(
 )
 
 
+_PDF_READER_CACHE: dict[str, tuple[float, Any]] = {}
+_PDF_PAGE_TEXT_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _get_cached_pdf_reader(path: Path) -> Any:
+    from pypdf import PdfReader
+
+    key = str(path.resolve())
+    mtime = path.stat().st_mtime
+    cached = _PDF_READER_CACHE.get(key)
+    if cached and cached[0] == mtime:
+        return cached[1]
+    reader = PdfReader(key)
+    if len(_PDF_READER_CACHE) > 4:
+        _PDF_READER_CACHE.clear()
+        _PDF_PAGE_TEXT_CACHE.clear()
+    _PDF_READER_CACHE[key] = (mtime, reader)
+    return reader
+
+
+def get_pdf_page_text(path: str | Path, page: int, *, max_chars: int = 900) -> str:
+    """Fast (<5ms cached) extraction of the real text printed on a specific 1-based PDF page."""
+    p = Path(str(path))
+    if not p.is_file() or p.suffix.lower() != ".pdf":
+        return ""
+    key = (str(p.resolve()), p.stat().st_mtime_ns, int(page))
+    if key in _PDF_PAGE_TEXT_CACHE:
+        return _PDF_PAGE_TEXT_CACHE[key][:max_chars]
+    try:
+        reader = _get_cached_pdf_reader(p)
+        if page < 1 or page > len(reader.pages):
+            return ""
+        raw = reader.pages[page - 1].extract_text() or ""
+        cleaned = "\n".join(ln.strip() for ln in raw.replace("\r\n", "\n").splitlines() if ln.strip())
+        _PDF_PAGE_TEXT_CACHE[key] = cleaned
+        return cleaned[:max_chars]
+    except Exception:
+        return ""
+
+
+def pdf_page_count(path: str | Path) -> int:
+    try:
+        return len(_get_cached_pdf_reader(Path(path)).pages)
+    except Exception:
+        return 0
+
+
+def get_pdf_nearby_map(path: str | Path, center_page: int, *, before: int = 1, after: int = 5) -> list[str]:
+    """Return compact 1-line summaries of nearby pages so Eris knows exact page locations without guessing."""
+    p = Path(str(path))
+    if not p.is_file() or p.suffix.lower() != ".pdf":
+        return []
+    try:
+        reader = _get_cached_pdf_reader(p)
+        total = len(reader.pages)
+    except Exception:
+        return []
+    lo = max(1, int(center_page) - before)
+    hi = min(total, int(center_page) + after)
+    out: list[str] = []
+    for pg in range(lo, hi + 1):
+        txt = get_pdf_page_text(p, pg, max_chars=260)
+        if not txt:
+            continue
+        lines = [ln for ln in txt.splitlines() if len(ln) >= 4]
+        head = ""
+        for idx, ln in enumerate(lines[:6]):
+            if "?" in ln or ln.isupper() or ":" in ln[:35]:
+                if len(ln) < 28 and idx > 0:
+                    head = f"{lines[idx - 1]} {ln}"
+                else:
+                    head = ln
+                break
+        if not head and lines:
+            head = " ".join(lines[:2])
+        out.append(f"p.{pg}: {head[:96]}")
+    return out
+
+
+def find_quote_page_in_pdf(
+    path: str | Path, quote: str, *, hint_page: int = 1, radius: int = 18,
+    bounds: tuple[int, int] | None = None,
+) -> int | None:
+    """Verify which real PDF page actually contains `quote` near `hint_page` (prevents wrong-page highlights)."""
+    p = Path(str(path))
+
+    def normalize(value: str) -> str:
+        return re.sub(r"[\W_]+", " ", value.lower()).strip()
+
+    q_norm = normalize(str(quote or ""))
+    if not p.is_file() or p.suffix.lower() != ".pdf" or not q_norm:
+        return None
+    try:
+        reader = _get_cached_pdf_reader(p)
+        total = len(reader.pages)
+    except Exception:
+        return None
+
+    # Check hint_page first
+    def _matches(pg: int) -> bool:
+        txt = normalize(get_pdf_page_text(p, pg, max_chars=100_000))
+        return f" {q_norm} " in f" {txt} "
+
+    lo, hi = bounds or (1, total)
+    lo, hi = max(1, lo), min(total, hi)
+    if lo <= hint_page <= hi and _matches(hint_page):
+        return hint_page
+    for delta in range(1, radius + 1):
+        for cand in (hint_page + delta, hint_page - delta):
+            if lo <= cand <= hi and _matches(cand):
+                return cand
+    return None
+
+
 def _extract_pages_from_pdf(
     path: Path,
     *,

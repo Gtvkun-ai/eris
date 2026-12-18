@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .learner import LEVELS
+
 
 def slugify_name(text: str) -> str:
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", (text or "study").strip().lower()).strip("_")
@@ -44,6 +46,17 @@ def render_living_notebook_markdown(state: dict[str, Any]) -> str:
     if focus:
         lines.append(f"- **Vùng ưu tiên:** {', '.join(str(x) for x in focus)}")
     lines.append("")
+
+    progress = state.get("learner") or {}
+    if progress:
+        lines.append("### Tiến độ theo khái niệm")
+        for entry in progress.values():
+            label = LEVELS[entry["level"]]
+            lines.append(f"- **{entry['concept']}** · {label} · tr. {entry['page']}")
+            quote = entry["events"][-1]["evidence"]
+            if quote:
+                lines.append(f"  > {quote}")
+        lines.append("")
 
     # --- TIER 1: 10% CORE MENTAL MODELS ---
     core_items = kmap.get("core_10") or []

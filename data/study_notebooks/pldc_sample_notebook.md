@@ -1,6 +1,6 @@
 # Sổ tay sống: pldc sample
 
-> **Cập nhật lúc:** 2026-12-17 19:29 · **Tổng trang nguồn:** 1 · **Nguồn:** `pldc_sample.md`
+> **Cập nhật lúc:** 2026-12-17 22:07 · **Tổng trang nguồn:** 1 · **Nguồn:** `pldc_sample.md`
 
 ## 0. Hợp đồng học tập (Learning Contract)
 - **Mục đích:** Chưa chốt — Eris đang hỏi han người học

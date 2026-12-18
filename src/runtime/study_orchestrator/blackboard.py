@@ -2,7 +2,7 @@
 """Shared Blackboard for Eris Study Orchestrator.
 
 Coordinates the three independent loops:
-- Fast Loop (DeepSeek Voice): reads compact <2KB brief from Blackboard.
+- Fast Loop (DeepSeek Voice): reads a compact brief from Blackboard.
 - Medium Loop (Stage UI): spotlights `active_anchor_id` and reports `user_focus`.
 - Slow Loop (Gemini Worker): runs async analysis/grading and patches `live_notes`
   and `knowledge_gaps` with epoch guards to prevent stale-write race conditions.
@@ -16,6 +16,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from . import learner
+from .study_context import StudyContext, current_pdf_page
 from .doc_ingestor import IngestedDocument
 from .notebook_writer import render_living_notebook_markdown, save_living_notebook
 
@@ -34,8 +36,10 @@ class StudyBlackboard:
         on_change: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._lock = threading.RLock()
+        self._render_changed = threading.Condition(self._lock)
         self._on_change = on_change
         self.storage_dir = storage_dir
+        self._profile: Path | None = None
         self.notebooks_dir = notebooks_dir
         self._state: dict[str, Any] = {
             "session_id": session_id or f"study_{uuid.uuid4().hex[:8]}",
@@ -44,6 +48,8 @@ class StudyBlackboard:
             "goal_mode": "deep_mastery",
             "step": "diagnose",
             "document": None,
+            "learner": {},
+            "lesson_focus": {},
             "learning_contract": {
                 "purpose": "",
                 "deadline": "",
@@ -61,6 +67,7 @@ class StudyBlackboard:
                 "reference_70": [],
             },
             "prefetched_topics": {},
+            "active_skeleton": None,
             "ready_inbox": [],
             "notebook_path": "",
             "active_anchor_id": "",
@@ -77,6 +84,24 @@ class StudyBlackboard:
             "active_drill": None,
             "knowledge_gaps": [],
             "live_notes": [],
+            "pdf_view": {
+                "path": "",
+                "filename": "",
+                "page": 1,
+                "total_pages": 0,
+                "chapters": [],
+                "highlight_quote": "",
+                "highlight_label": "",
+            },
+            "concept_card": None,
+            "user_viewing": {
+                "tab": "pdf",
+                "page": 1,
+                "selected_text": "",
+                "visible_excerpt": "",
+                "updated_at": 0.0,
+            },
+            "active_tab": "pdf",
             "worker_status": "idle",
             "worker_job_label": "",
             "updated_at": time.time(),
@@ -226,6 +251,8 @@ class StudyBlackboard:
                 self._state["step"] = "drill"
             self._state["active_drill"] = {
                 "drill_id": f"drill_{uuid.uuid4().hex[:6]}",
+                "concept": StudyContext(self._state).focus,
+                "page": current_pdf_page(self._state),
                 "anchor_id": anchor_id or self._state.get("active_anchor_id", ""),
                 "question": str(question),
                 "choices": [str(c) for c in (choices or [])[:6]],
@@ -273,9 +300,20 @@ class StudyBlackboard:
                     "missing_points": [str(x) for x in (missing_points or [])[:8]],
                     "graded_at": time.time(),
                 }
+                drill = self._state["active_drill"]
+                if drill.get("concept") and drill.get("user_answer") and max_score > 0:
+                    kind = "applied" if score >= max_score and not missing_points else "confused"
+                    observation = learner.evidence_from_turn(
+                        dict(concept=drill["concept"], kind=kind, evidence=drill["user_answer"][:320],
+                             reason=feedback or "Bài luyện tập"), drill["user_answer"])
+                    if observation:
+                        learner.record(self._state["learner"], drill["concept"], kind,
+                                       observation["evidence"], drill["page"], feedback)
+                        self._save_progress_locked()
             self._state["step"] = "patch_note"
             snap, cb = self._commit_locked(bump_epoch=False)
-        return self._notify(snap, cb)
+        self.sync_notebook_to_disk()
+        return self._notify(self.snapshot(), cb)
 
     def add_knowledge_gap(
         self,
@@ -299,7 +337,7 @@ class StudyBlackboard:
             self._state["knowledge_gaps"] = self._state["knowledge_gaps"][-30:]
             snap, cb = self._commit_locked(bump_epoch=False)
         self.sync_notebook_to_disk()
-        return self._notify(snap, cb)
+        return self._notify(self.snapshot(), cb)
 
     def patch_live_note(
         self,
@@ -323,7 +361,7 @@ class StudyBlackboard:
             self._state["live_notes"] = self._state["live_notes"][-40:]
             snap, cb = self._commit_locked(bump_epoch=False)
         self.sync_notebook_to_disk()
-        return self._notify(snap, cb)
+        return self._notify(self.snapshot(), cb)
 
     def set_study_plan(self, plan: list[dict[str, Any]], *, worker_status: str = "ready") -> dict[str, Any]:
         with self._lock:
@@ -367,6 +405,7 @@ class StudyBlackboard:
             else:
                 c["negotiated"] = bool(c.get("purpose") or c.get("prior_level"))
             self._state["learning_contract"] = c
+            self._save_progress_locked()
             snap, cb = self._commit_locked(bump_epoch=False)
         self.sync_notebook_to_disk()
         return self._notify(snap, cb)
@@ -465,10 +504,259 @@ class StudyBlackboard:
         self._notify(snap, cb)
         return fresh
 
-    def sync_notebook_to_disk(self) -> str:
+    def _save_progress_locked(self) -> None:
+        try:
+            learner.persist(self._profile, self._state)
+        except OSError as exc:
+            self._state["progress_error"] = str(exc)[:120]
+        else:
+            self._state.pop("progress_error", None)
+
+    def _bind_book_locked(self, path: str) -> None:
+        switching = bool(self._state["pdf_view"].get("path"))
+        self._profile = learner.profile_path(self.storage_dir, path)
+        saved = learner.restore(self._profile)
+        self._state.update(learner=saved.get("learner", {}), lesson_focus=saved.get("lesson_focus", {}))
+        if switching:
+            self._state.update(
+                notebook_path="", knowledge_gaps=[], live_notes=[], concept_card=None,
+                active_drill=None, prefetched_topics={}, ready_inbox=[], study_plan=[],
+                document=None, active_anchor_id="", read_anchors=[], confused_anchors=[],
+                learning_contract=dict(purpose="", prior_level="", deadline="", energy="normal",
+                                       negotiated=False, focus_chapters=[]),
+            )
+            if self._state.get("knowledge_map", {}).get("source_path") != path:
+                self._state["knowledge_map"] = {}
+        if saved.get("learning_contract"):
+            self._state["learning_contract"].update(saved["learning_contract"])
+
+    def record_lesson(
+        self, *, token: str, concept: str = "", source_term: str = "", observations: list[dict] | None = None,
+    ) -> bool:
+        """Commit evidence for the page that prompted it, never a later navigation."""
+        with self._lock:
+            context = StudyContext(self._state)
+            if not token or context.token != token or not context.pdf.get("path"):
+                return False
+            ledger = self._state["learner"]
+            changed = False
+            assessed = set()
+            for item in (observations or [])[:3]:
+                if not isinstance(item, dict) or item.get("kind") not in ("confused", "explained", "applied"):
+                    continue
+                key = learner.clean(item.get("concept")).casefold()
+                if not key or key in assessed:
+                    continue
+                assessed.add(key)
+                recorded = learner.record(ledger, item.get("concept"), item["kind"], item.get("evidence"),
+                                          context.page, item.get("reason", ""))
+                changed |= recorded
+                drill = self._state.get("active_drill") or {}
+                if recorded and drill.get("concept") and drill["concept"].casefold() == item["concept"].casefold():
+                    self._state["active_drill"] = None
+                    self._state["step"] = "explain"
+            if concept:
+                focus = {"concept": learner.clean(concept)[:100], "page": context.page}
+                changed |= focus != self._state["lesson_focus"]
+                self._state["lesson_focus"] = focus
+                changed |= learner.record(ledger, concept, "seen", "", context.page)
+                if source_term and ledger[concept.casefold()].get("source_term") != source_term:
+                    ledger[concept.casefold()]["source_term"] = source_term
+                    changed = True
+            if not changed:
+                return True
+            self._save_progress_locked()
+            snap, cb = self._commit_locked()
+        self._notify(snap, cb)
+        if observations:
+            self.sync_notebook_to_disk()
+        return True
+
+    def set_pdf_view(
+        self,
+        *,
+        path: str | None = None,
+        page: int | None = None,
+        total_pages: int | None = None,
+        chapters: list[dict[str, Any]] | None = None,
+        highlight_quote: str | None = None,
+        highlight_label: str | None = None,
+        activate_tab: bool = True,
+        expected_token: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if expected_token and StudyContext(self._state).token != expected_token:
+                return {}
+            pv = dict(self._state.get("pdf_view") or {})
+            new_file = path is not None and str(path) != pv.get("path")
+            if new_file:
+                self._bind_book_locked(str(path))
+                pv.update(page=1, total_pages=0, chapters=[])
+                self._state["active_skeleton"] = None
+            navigate = new_file or (page is not None and page != pv.get("page")) or highlight_quote is not None
+            if navigate:
+                if self._state.get("active_drill") and self._state["active_drill"].get("page") != page:
+                    self._state.update(active_drill=None, step="explain")
+                pv.update(
+                    render_id=uuid.uuid4().hex, render_status="pending", highlighted=False,
+                    highlight_quote="", highlight_label="",
+                )
+                self._state["user_viewing"].update(selected_text="", visible_excerpt="", updated_at=0.0)
+                self._render_changed.notify_all()
+            if path is not None:
+                pv["path"] = str(path)
+                pv["filename"] = Path(path).name if path else ""
+            if page is not None:
+                pv["page"] = max(1, int(page))
+            if total_pages is not None:
+                pv["total_pages"] = max(0, int(total_pages))
+            if chapters is not None:
+                pv["chapters"] = list(chapters)[:30]
+            if highlight_quote is not None:
+                pv["highlight_quote"] = str(highlight_quote)[:400]
+            if highlight_label is not None:
+                pv["highlight_label"] = str(highlight_label)[:160]
+            self._state["pdf_view"] = pv
+            self._state["user_viewing"]["page"] = pv["page"]
+            if activate_tab:
+                self._state["active_tab"] = "pdf"
+            snap, cb = self._commit_locked(bump_epoch=False)
+        return self._notify(snap, cb)
+
+    def wait_for_render(self, render_id: str, timeout: float) -> dict[str, Any]:
+        with self._render_changed:
+            def finished() -> bool:
+                pv = self._state["pdf_view"]
+                return pv.get("render_id") != render_id or pv.get("render_status") != "pending"
+
+            self._render_changed.wait_for(finished, timeout)
+            return dict(self._state["pdf_view"])
+
+    def set_concept_card(
+        self,
+        *,
+        title: str,
+        markdown: str,
+        kicker: str = "KIẾN THỨC NỀN",
+        trap: str = "",
+        question: str = "",
+        activate_tab: bool = True,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._state["concept_card"] = {
+                "title": str(title)[:140],
+                "kicker": str(kicker)[:60],
+                "markdown": str(markdown)[:6000],
+                "trap": str(trap)[:400],
+                "question": str(question)[:300],
+                "updated_at": round(time.time(), 2),
+            }
+            if activate_tab:
+                self._state["active_tab"] = "concept"
+            snap, cb = self._commit_locked(bump_epoch=False)
+        return self._notify(snap, cb)
+
+    def set_active_tab(self, tab: str) -> dict[str, Any]:
+        clean = tab if tab in {"pdf", "concept", "notebook", "lab"} else "pdf"
+        with self._lock:
+            self._state["active_tab"] = clean
+            snap, cb = self._commit_locked(bump_epoch=False)
+        return self._notify(snap, cb)
+
+    def set_skeleton(
+        self,
+        *,
+        scope: str,
+        start_page: int,
+        end_page: int,
+        angle: str = "",
+        stops: list[dict[str, Any]] | None = None,
+        skip_notes: str = "",
+        engine: str = "gemini",
+    ) -> dict[str, Any]:
+        """Store a private background skeleton for Eris (kept off the UI so the user stays hands-free)."""
+        clean_stops: list[dict[str, Any]] = []
+        for s in (stops or [])[:6]:
+            if not isinstance(s, dict) or not s.get("title"):
+                continue
+            clean_stops.append(
+                {
+                    "page": max(1, int(s.get("page") or start_page or 1)),
+                    "title": str(s.get("title") or "")[:90],
+                    "gist": str(s.get("gist") or "")[:140],
+                }
+            )
+        with self._lock:
+            self._state["active_skeleton"] = {
+                "scope": str(scope or "")[:90],
+                "start_page": max(1, int(start_page or 1)),
+                "end_page": max(1, int(end_page or start_page or 1)),
+                "angle": str(angle or "")[:80],
+                "stops": clean_stops,
+                "skip_notes": str(skip_notes or "")[:200],
+                "engine": engine,
+                "updated_at": round(time.time(), 2),
+            }
+            snap, cb = self._commit_locked(bump_epoch=False)
+        return self._notify(snap, cb)
+
+    def update_user_viewing(
+        self,
+        *,
+        tab: str | None = None,
+        page: int | None = None,
+        selected_text: str | None = None,
+        visible_excerpt: str | None = None,
+        render_id: str | None = None,
+        rendered: bool | None = None,
+        highlighted: bool = False,
+    ) -> dict[str, Any]:
+        """0ms silent telemetry from Focus Desk so Eris knows what the user sees without Vision."""
+        with self._lock:
+            pv = dict(self._state.get("pdf_view") or {})
+            if rendered is not None and not render_id:
+                return {}
+            if render_id is not None and render_id != pv.get("render_id"):
+                return {}
+            uv = dict(self._state.get("user_viewing") or {})
+            if tab is not None and tab in {"pdf", "concept", "notebook", "lab"}:
+                uv["tab"] = tab
+                self._state["active_tab"] = tab
+            if page is not None:
+                uv["page"] = max(1, int(page))
+                if pv.get("path"):
+                    if uv["page"] != pv["page"]:
+                        pv.update(page=uv["page"], highlight_quote="", highlight_label="", highlighted=False,
+                                  render_status="pending")
+                        uv.update(selected_text="", visible_excerpt="")
+                    if rendered is not None:
+                        pv["render_status"] = "rendered" if rendered else "failed"
+                        pv["highlighted"] = bool(rendered and highlighted and pv.get("highlight_quote"))
+                    self._state["pdf_view"] = pv
+                    self._render_changed.notify_all()
+            if selected_text is not None:
+                uv["selected_text"] = str(selected_text).strip()[:500]
+            if visible_excerpt is not None:
+                uv["visible_excerpt"] = str(visible_excerpt).strip()[:600]
+            uv["updated_at"] = round(time.time(), 3)
+            self._state["user_viewing"] = uv
+            snap, cb = self._commit_locked(bump_epoch=False)
+        return self._notify(snap, cb)
+
+    def sync_notebook_to_disk(self, *, force: bool = False) -> str:
         if self.notebooks_dir is None:
             return ""
         snap = self.snapshot()
+        # Earned Notebook rule: don't prematurely spam a 50-line .md file before user actually learns/saves something
+        has_earned_content = bool(
+            snap.get("live_notes")
+            or any(v["level"] != "seen" for v in snap.get("learner", {}).values())
+            or snap.get("knowledge_gaps")
+            or any(c.get("status") in {"discussing", "understood"} or c.get("user_own_words") for c in (snap.get("knowledge_map") or {}).get("core_10") or [])
+            or (snap.get("learning_contract") or {}).get("negotiated")
+        )
+        if not force and not has_earned_content:
+            return ""
         try:
             written = save_living_notebook(snap, notebooks_dir=self.notebooks_dir)
             with self._lock:

@@ -3,113 +3,138 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Eris · Interactive Stage</title>
+  <title>Eris · Focus Desk</title>
   <link rel="stylesheet" href="/stage.css" />
+  <link rel="stylesheet" href="/studio.css" />
 </head>
 <body>
   <div class="stage-shell" id="stageShell">
     <header class="hud-bar">
       <div class="hud-brand">
-        <span class="live-orb" id="liveOrb" title="Trạng thái kết nối SSE"></span>
-        <div class="hud-titles">
-          <h1 id="stageTitle">Eris Interactive Stage</h1>
-          <p id="stageSubtitle">Đang kết nối luồng trực quan hóa…</p>
-        </div>
+        <span class="live-orb" id="liveOrb" title="Trạng thái kết nối Eris"></span>
+        <svg class="seal" viewBox="0 0 44 44" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">
+          <circle cx="22" cy="22" r="15"/><ellipse cx="22" cy="22" rx="22" ry="6.5" transform="rotate(-30 22 22)"/>
+          <path fill="currentColor" stroke="none" d="M22 10Q23 21 32 22Q23 23 22 34Q21 23 12 22Q21 21 22 10Z"/>
+        </svg>
+        <b>Eris</b><span class="brand-sub">Focus Desk</span>
       </div>
 
-      <nav class="scene-pills" aria-label="Chuyển mô phỏng nhanh">
-        <button type="button" class="pill" data-scene="study_board">Học cùng Eris</button>
-        <button type="button" class="pill" data-scene="notebook_view">Sổ tay .md</button>
-        <button type="button" class="pill" data-scene="pendulum">Con lắc</button>
-        <button type="button" class="pill" data-scene="projectile">Ném xiên</button>
-        <button type="button" class="pill" data-scene="wave">Sóng</button>
-        <button type="button" class="pill" data-scene="function_plot">Đồ thị</button>
+      <nav class="desk-tabs" id="deskTabs" aria-label="Chuyển không gian học">
+        <button type="button" class="pill active" data-tab="pdf"><svg viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>Sách PDF</button>
+        <button type="button" class="pill" data-tab="concept"><svg viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5"/></svg>Kiến thức nền</button>
+        <button type="button" class="pill" data-tab="notebook"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="15" height="18" rx="2"/><path d="M2 7h6m-6 5h6m-6 5h6m3-10h6"/></svg>Sổ tay <span class="tab-badge" id="notebookBadge" hidden>0</span></button>
+        <button type="button" class="pill" data-tab="lab"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><ellipse cx="12" cy="12" rx="11" ry="4.5" transform="rotate(45 12 12)"/><ellipse cx="12" cy="12" rx="11" ry="4.5" transform="rotate(-45 12 12)"/></svg>Mô phỏng</button>
       </nav>
 
       <div class="hud-actions">
-        <button type="button" class="hud-btn" id="pauseBtn" title="Tạm dừng / Tiếp tục (Space)">⏸</button>
-        <button type="button" class="hud-btn" id="resetBtn" title="Đặt lại trạng thái">↺</button>
-        <button type="button" class="hud-btn" id="controlsToggle" title="Ẩn / Hiện bảng tham số">⚙</button>
+        <button type="button" class="mini-pill accent" id="openIngestBtn" title="Nạp PDF, nhiều URL hoặc ghi chú">+ Nạp tài liệu</button>
       </div>
     </header>
 
     <main class="viewport">
-      <canvas id="stageCanvas"></canvas>
-      <iframe id="sandboxFrame" class="sandbox-frame" sandbox="allow-scripts" hidden title="Eris Custom Simulation"></iframe>
-
-      <section id="studyBoard" class="study-board" hidden aria-label="Bảng học tương tác cùng Eris">
-        <div class="study-doc-pane">
-          <div class="pane-head">
-            <div class="pane-title-group">
-              <span class="pane-kicker">DOCUMENT SPOTLIGHT</span>
-              <strong id="studyDocTitle">Chưa nạp tài liệu</strong>
+      <!-- TAB 1: REAL PDF.JS READER WITH ERIS LIVE HIGHLIGHT -->
+      <section id="tabPdf" class="desk-pane pdf-pane">
+        <div class="pdf-toolbar">
+          <div class="pdf-nav">
+            <button type="button" class="hud-btn" id="pdfPrevBtn" title="Trang trước">‹</button>
+            <div class="page-jump">
+              <input type="number" id="pdfPageInput" min="1" value="1" aria-label="Số trang" />
+              <span>/</span>
+              <span id="pdfTotalPages">0</span>
             </div>
-            <div class="goal-switcher" id="goalSwitcher">
-              <button type="button" data-goal="exam_cram">Thi gấp</button>
-              <button type="button" data-goal="deep_mastery">Hiểu sâu</button>
-              <button type="button" data-goal="quick_drill">Ôn nhanh</button>
-            </div>
-            <button type="button" class="mini-pill accent" id="openIngestBtn" title="Nạp nhiều URL, file PDF/DOCX/MD hoặc ghi chú để tổng hợp">+ Nạp nguồn</button>
-            <span class="progress-badge" id="studyProgress">0 / 0</span>
+            <button type="button" class="hud-btn" id="pdfNextBtn" title="Trang sau">›</button>
+            <select id="pdfChapterSelect" class="chapter-select" aria-label="Chọn chương" hidden>
+              <option value="">Chọn chương…</option>
+            </select>
           </div>
-          <div class="spotlight-banner" id="spotlightBanner" hidden>
-            <span class="banner-dot"></span>
-            <span id="spotlightNoteText"></span>
-            <span class="worker-chip" id="workerStatusChip">Worker: idle</span>
+          <div class="pdf-zoom">
+            <button type="button" class="hud-btn" id="pdfZoomOut" title="Thu nhỏ">−</button>
+            <span id="pdfZoomLabel">120%</span>
+            <button type="button" class="hud-btn" id="pdfZoomIn" title="Phóng to">+</button>
           </div>
-          <div class="anchor-list" id="anchorList"></div>
         </div>
 
-        <aside class="study-notes-pane">
-          <div class="pane-head">
-            <div class="pane-title-group">
-              <span class="pane-kicker">SỔ TAY SỐNG · LIVE NOTES</span>
-              <strong id="notesCountTitle">0 ghi chú</strong>
-            </div>
-            <div class="notes-actions">
-              <button type="button" class="mini-pill" id="openNotebookViewBtn" title="Xem Sổ tay .md định dạng đẹp">📓 Đọc đẹp</button>
-              <button type="button" class="mini-pill" id="nextAnchorBtn" title="Chuyển tới dòng kế tiếp trong lộ trình">Dòng tiếp →</button>
-              <button type="button" class="mini-pill accent" id="exportNotesBtn" title="Tải xuống file Markdown">↓ .md</button>
-            </div>
-          </div>
+        <div class="eris-pointer-banner" id="erisPointerBanner" hidden>
+          <span class="pointer-pulse"></span>
+          <span id="erisPointerText">Eris đang đánh dấu đoạn này</span>
+        </div>
 
-          <div class="core-tier-strip" id="coreTierStrip" hidden>
-            <div class="sub-kicker">TẦNG LÕI 10% (CHỈ CẦN THÔNG MẤY CỤC NÀY) <span id="refCountTag"></span></div>
-            <div class="core-cards" id="coreCardsList"></div>
-            <div class="notebook-path-bar" id="notebookPathBar" hidden></div>
-          </div>
-
-          <div class="drill-box" id="drillBox" hidden>
-            <div class="drill-head">
-              <span>ÉP RÁP TAY · ACTIVE DRILL</span>
-              <span id="drillScoreBadge" class="score-badge" hidden></span>
-            </div>
-            <p class="drill-question" id="drillQuestion"></p>
-            <textarea id="drillInput" rows="3" placeholder="Gõ nhanh gạch đầu dòng câu trả lời của bạn để Eris + Worker chấm theo thang điểm…"></textarea>
-            <div class="drill-actions">
-              <span class="drill-feedback" id="drillFeedback"></span>
-              <button type="button" class="wake-btn" id="submitDrillBtn">Nộp & Chấm điểm</button>
+        <div class="pdf-scroll" id="pdfScroll">
+          <div class="pdf-empty" id="pdfEmpty">
+            <div class="empty-card">
+              <svg viewBox="0 0 280 164" class="bookplate" aria-hidden="true">
+                <defs><pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 4L4 0" stroke="#315749" stroke-width=".8"/></pattern></defs>
+                <circle cx="140" cy="75" r="67" fill="#dce3d1"/><circle cx="169" cy="46" r="24" fill="#ed8c53"/>
+                <g fill="#1d493f"><path d="M74 79l36-36 26 27 17-11 59 40-132 2Z"/><path d="M82 98 61 59l-18 45M219 58l-17 42 34 10Z"/></g>
+                <g stroke="#213e34" stroke-width="1.8" stroke-linejoin="round">
+                  <path fill="#254f43" d="M51 93q52-7 90 21 41-27 88-21l13 43q-56-9-102 15-45-21-102-15Z"/>
+                  <path fill="#fffaf0" d="M58 84q53-8 82 21 32-28 82-21l12 44q-59-3-94 18-34-20-94-18Z"/>
+                  <path fill="url(#hatch)" d="M51 117q49-1 89 22 40-23 89-22l5 11q-59-3-94 18-34-20-94-18Z"/>
+                  <path fill="#fffaf0" d="M64 78q44-3 76 25 35-29 76-25l14 41q-55 1-90 21-35-20-90-21Zm76 25v37"/>
+                </g>
+                <path d="M177 86l7 41 6-8 8 3-9-40" fill="#c64e30"/>
+                <path d="M93 13q0 18 15 18-15 0-15 18 0-18-15-18 15 0 15-18M220 22q0 11 10 11-10 0-10 11 0-11-10-11 10 0 10-11" fill="#294a3c"/>
+              </svg>
+              <h2>Hôm nay mình đọc gì?</h2>
+              <p>Mở sách để đọc cùng Eris. Bôi đen một đoạn bất kỳ để hỏi hoặc lưu vào sổ tay.</p>
+              <div class="quick-open-row">
+                <input type="text" id="quickPdfPath" placeholder="Đường dẫn đến tệp PDF trên máy" />
+                <button type="button" class="wake-btn" id="quickPdfBtn">Mở PDF</button>
+              </div>
             </div>
           </div>
 
-          <div class="gaps-section" id="gapsSection" hidden>
-            <div class="sub-kicker">LỖI HAY VẤP (KNOWLEDGE GAPS)</div>
-            <div class="gaps-list" id="gapsList"></div>
+          <div class="pdf-page-stage" id="pdfPageStage" hidden>
+            <canvas id="pdfCanvas"></canvas>
+            <div class="pdf-highlight-layer" id="pdfHighlightLayer"></div>
+            <div class="pdf-text-layer" id="pdfTextLayer"></div>
           </div>
+        </div>
 
-          <div class="notes-list" id="liveNotesList"></div>
-        </aside>
+        <!-- Floating selection popover (User drags text on PDF -> Ask Eris / Save to Notebook) -->
+        <div class="selection-popover" id="selectionPopover" hidden>
+          <button type="button" id="selAskBtn">✦ Hỏi Eris</button>
+          <button type="button" id="selSaveBtn">✧ Lưu sổ tay</button>
+        </div>
       </section>
 
-      <section id="notebookView" class="notebook-view" hidden aria-label="Trình đọc Sổ tay Markdown của Eris">
+      <!-- TAB 2: CONCEPT / BACKGROUND KNOWLEDGE CARD (ERIS FLIPS HERE WHILE LECTURING) -->
+      <section id="tabConcept" class="desk-pane concept-pane" hidden>
+        <div class="concept-scroll">
+          <article class="concept-card" id="conceptCardView">
+            <div class="concept-empty" id="conceptEmpty">
+              <span class="pane-kicker">KIẾN THỨC NỀN</span>
+              <h2>Bắt đầu từ một câu hỏi</h2>
+              <p>Chọn một chủ đề trong sách hoặc hỏi Eris về khái niệm bạn muốn hiểu rõ hơn.</p>
+              <div class="core-jump-grid" id="coreJumpGrid"></div>
+            </div>
+
+            <div class="concept-body" id="conceptBody" hidden>
+              <div class="concept-top">
+                <span class="pane-kicker" id="conceptKicker">KIẾN THỨC NỀN</span>
+                <div class="concept-actions">
+                  <button type="button" class="mini-pill" id="conceptSaveBtn">✧ Lưu vào Sổ tay</button>
+                  <button type="button" class="mini-pill" id="conceptBackPdfBtn">← Về trang sách</button>
+                </div>
+              </div>
+              <h2 id="conceptTitle"></h2>
+              <div class="nb-markdown" id="conceptMarkdown"></div>
+              <div class="concept-trap" id="conceptTrap" hidden></div>
+              <div class="concept-question" id="conceptQuestion" hidden></div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 3: EARNED LIVING MARKDOWN NOTEBOOK -->
+      <section id="tabNotebook" class="desk-pane notebook-pane" hidden>
         <div class="notebook-toolbar">
           <div class="pane-title-group">
-            <span class="pane-kicker">ERIS LIVING NOTEBOOK · RENDERED MARKDOWN</span>
-            <strong id="nbPathLabel">Sổ tay sống tự cập nhật theo thời gian thực</strong>
+            <span class="pane-kicker">GHI CHÉP</span>
+            <strong id="nbPathLabel">Chưa ghi mục nào</strong>
           </div>
           <div class="notes-actions">
-            <button type="button" class="mini-pill" id="nbBackToStudyBtn">← Bảng Spotlight</button>
-            <button type="button" class="mini-pill" id="nbPrintBtn" title="In hoặc lưu PDF">🖨 In / PDF</button>
+            <button type="button" class="mini-pill" id="nbPrintBtn">In / PDF</button>
             <button type="button" class="mini-pill accent" id="nbDownloadBtn">↓ Tải .md</button>
           </div>
         </div>
@@ -118,77 +143,123 @@
         </div>
       </section>
 
-      <div class="telemetry-strip" id="telemetryStrip" aria-live="polite"></div>
-
-      <aside class="controls-drawer" id="controlsDrawer" aria-label="Tham số mô phỏng">
-        <div class="drawer-head">
-          <span>THAM SỐ</span>
-          <small id="sceneBadge">PENDULUM</small>
-        </div>
-        <div class="controls-list" id="controlsList"></div>
-      </aside>
-
-      <section class="socratic-hud" id="socraticHud" hidden aria-live="polite">
-        <div class="socratic-tag">ERIS VẤN ĐÁP</div>
-        <div class="socratic-body">
-          <p class="socratic-question" id="socraticQuestion"></p>
-          <div class="socratic-choices" id="socraticChoices"></div>
-          <div class="socratic-footer">
-            <button type="button" class="hint-btn" id="hintToggle" hidden>Xem gợi ý</button>
-            <span class="socratic-hint" id="socraticHint" hidden></span>
-            <span class="socratic-status" id="socraticStatus"></span>
+      <!-- TAB 4: 60FPS MATH / PHYSICS LAB + CUSTOM HTML SANDBOX -->
+      <section id="tabLab" class="desk-pane lab-pane" hidden>
+        <div class="lab-subbar">
+          <nav class="scene-pills" aria-label="Chọn mô phỏng">
+            <button type="button" class="pill" data-scene="bridge">Cầu treo</button>
+            <button type="button" class="pill" data-scene="wrecking_ball">Phá tường</button>
+            <button type="button" class="pill" data-scene="orbit">Quỹ đạo</button>
+            <button type="button" class="pill" data-scene="collision">Va chạm</button>
+            <button type="button" class="pill active" data-scene="pendulum">Con lắc</button>
+            <button type="button" class="pill" data-scene="projectile">Ném xiên</button>
+            <button type="button" class="pill" data-scene="wave">Sóng</button>
+            <button type="button" class="pill" data-scene="function_plot">Đồ thị</button>
+          </nav>
+          <div class="hud-actions">
+            <button type="button" class="hud-btn" id="cinemaBtn" title="Ẩn hoặc hiện thanh công cụ (F)" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
+            <button type="button" class="hud-btn" id="pauseBtn" title="Tạm dừng / Tiếp tục (Space)">⏸</button>
+            <button type="button" class="hud-btn" id="resetBtn" title="Đặt lại">↺</button>
+            <button type="button" class="hud-btn" id="controlsToggle" title="Ẩn / Hiện bảng tham số">⚙</button>
           </div>
         </div>
+        <div class="lab-stage">
+          <canvas id="stageCanvas"></canvas>
+          <div class="hud-titles">
+            <h1 id="stageTitle">Eris Focus Desk</h1>
+            <p id="stageSubtitle"></p>
+          </div>
+          <iframe id="sandboxFrame" class="sandbox-frame" sandbox="allow-scripts" hidden title="Eris Custom Visual"></iframe>
+          <div class="telemetry-strip" id="telemetryStrip" aria-live="polite"></div>
+          <aside class="controls-drawer" id="controlsDrawer" aria-label="Tham số mô phỏng">
+            <div class="drawer-head">
+              <span>THAM SỐ</span>
+              <small id="sceneBadge">PENDULUM</small>
+            </div>
+            <div class="controls-list" id="controlsList"></div>
+          </aside>
+          <section class="socratic-hud" id="socraticHud" hidden aria-live="polite">
+            <div class="socratic-tag">ERIS VẤN ĐÁP</div>
+            <div class="socratic-body">
+              <p class="socratic-question" id="socraticQuestion"></p>
+              <div class="socratic-choices" id="socraticChoices"></div>
+              <div class="socratic-footer">
+                <button type="button" class="hint-btn" id="hintToggle" hidden>Xem gợi ý</button>
+                <span class="socratic-hint" id="socraticHint" hidden></span>
+                <span class="socratic-status" id="socraticStatus"></span>
+              </div>
+            </div>
+          </section>
+        </div>
+        <div id="labTools" hidden></div>
       </section>
+      <!-- SLEEK FLOATING BOTTOM ASK BAR (DIRECT TO ERIS WITHOUT LEAVING THE DESK) -->
+      <form class="focus-ask-bar" id="focusAskForm" autocomplete="off">
+        <span class="ask-ctx" id="askCtxPill">Trang 1</span>
+        <input type="text" id="focusAskInput" placeholder="Hỏi Eris ngay về trang này, hoặc gõ thử câu trả lời của bạn…" />
+        <button type="submit" class="ask-send-btn" id="focusAskBtn" title="Gửi cho Eris">↑</button>
+      </form>
 
       <div class="standby-overlay" id="standbyOverlay" hidden>
         <div class="standby-card">
           <div class="standby-ring"></div>
-          <h2>Eris Stage đang nghỉ</h2>
-          <p>Bảng tương tác sẽ tự động sáng lên khi Eris minh họa Toán hoặc Vật lý.</p>
-          <button type="button" class="wake-btn" id="wakeBtn">Mở lại mô phỏng</button>
+          <h2>Eris Desk đang nghỉ</h2>
+          <p>Bảng sẽ tự hiện lại khi bạn và Eris bước vào phiên học mới.</p>
+          <button type="button" class="wake-btn" id="wakeBtn">Mở lại bàn học</button>
         </div>
       </div>
 
+      <!-- MULTI-SOURCE / PDF INGEST MODAL -->
       <div class="ingest-overlay" id="ingestOverlay" hidden>
         <form class="ingest-modal" id="ingestForm">
           <div class="ingest-head">
             <div>
-              <span class="pane-kicker">MULTI-SOURCE SYNTHESIZER</span>
-              <h2>Nạp đa nguồn & Nén thông tư tưởng</h2>
+              <span class="pane-kicker">TÀI LIỆU</span>
+              <h2>Mở PDF hoặc tổng hợp nhiều nguồn</h2>
             </div>
             <button type="button" class="hud-btn" id="closeIngestBtn" aria-label="Đóng">×</button>
           </div>
 
           <label class="ingest-field">
-            <span>Chủ đề / Câu hỏi muốn làm rõ</span>
-            <input type="text" id="ingestTopic" placeholder="VD: Dùng AI và laptop trong lớp học đại học" required />
+            <span>Chủ đề (tùy chọn nếu mở 1 file PDF)</span>
+            <input type="text" id="ingestTopic" placeholder="VD: Spring Boot & Microservices" />
           </label>
 
           <label class="ingest-field">
-            <span>Dán danh sách URL, đường dẫn file local (.pdf, .docx, .md), hoặc ghi chú (ngăn bằng dòng mới hoặc ---)</span>
-            <textarea id="ingestSources" rows="6" placeholder="https://www.law.uchicago.edu/news/ai-strategy-statement&#10;https://pubmed.ncbi.nlm.nih.gov/33539228/&#10;C:\Users\...\tai_lieu.pdf"></textarea>
+            <span>Đường dẫn PDF, liên kết hoặc nội dung ghi chú</span>
+            <textarea id="ingestSources" rows="5" placeholder="C:\Users\...\book.pdf&#10;hoặc danh sách URL..."></textarea>
           </label>
 
           <div class="ingest-row">
             <label class="mini-pill" for="ingestFilePicker" style="cursor:pointer">+ Chọn file .md / .txt</label>
             <input type="file" id="ingestFilePicker" accept=".md,.txt,.markdown,text/*" multiple hidden />
             <span class="ingest-file-status" id="ingestFileStatus">Chưa chọn file thêm</span>
-            <select id="ingestGoal" aria-label="Chế độ nén">
-              <option value="deep_mastery">Thông tư tưởng (Đa nguồn)</option>
-              <option value="exam_cram">Thi gấp (Khung ăn điểm)</option>
-              <option value="quick_drill">Ôn nhanh (Bẫy & Câu hỏi)</option>
+            <select id="ingestGoal" aria-label="Chế độ">
+              <option value="deep_mastery">Hiểu bản chất</option>
+              <option value="exam_cram">Ôn thi gấp</option>
+              <option value="quick_drill">Ôn nhanh</option>
             </select>
           </div>
 
           <div class="ingest-actions">
-            <span class="ingest-hint" id="ingestHint">Worker sẽ đọc nguồn, tự cảnh báo trang bị paywall và nạp báo cáo nén lên Spotlight.</span>
-            <button type="submit" class="wake-btn" id="ingestSubmitBtn">Nghiền & Dựng bài nén</button>
+            <span class="ingest-hint" id="ingestHint">PDF sẽ mở trong trình đọc để Eris có thể lật trang và đánh dấu.</span>
+            <button type="submit" class="wake-btn" id="ingestSubmitBtn">Mở lên bàn học</button>
           </div>
         </form>
       </div>
+
+      <div class="desk-toast" id="deskToast" hidden></div>
     </main>
   </div>
+
+  <script src="/vendor/matter.min.js" defer></script>
+  <script src="/vendor/matter-attractors.min.js" defer></script>
+  <script src="/scenery.js" defer></script>
+  <script src="/wrecking.js" defer></script>
+  <script src="/bridge.js" defer></script>
+  <script src="/hands.js" defer></script>
+  <script src="/lab.js" defer></script>
   <script src="/stage.js" defer></script>
+  <script type="module" src="/desk.js"></script>
 </body>
 </html>

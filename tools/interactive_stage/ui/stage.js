@@ -22,51 +22,6 @@
   const socraticStatus = document.getElementById('socraticStatus');
   const standbyOverlay = document.getElementById('standbyOverlay');
   const wakeBtn = document.getElementById('wakeBtn');
-  const studyBoard = document.getElementById('studyBoard');
-  const studyDocTitle = document.getElementById('studyDocTitle');
-  const goalSwitcher = document.getElementById('goalSwitcher');
-  const studyProgress = document.getElementById('studyProgress');
-  const spotlightBanner = document.getElementById('spotlightBanner');
-  const spotlightNoteText = document.getElementById('spotlightNoteText');
-  const workerStatusChip = document.getElementById('workerStatusChip');
-  const anchorList = document.getElementById('anchorList');
-  const notesCountTitle = document.getElementById('notesCountTitle');
-  const nextAnchorBtn = document.getElementById('nextAnchorBtn');
-  const exportNotesBtn = document.getElementById('exportNotesBtn');
-  const drillBox = document.getElementById('drillBox');
-  const drillQuestion = document.getElementById('drillQuestion');
-  const drillInput = document.getElementById('drillInput');
-  const drillFeedback = document.getElementById('drillFeedback');
-  const drillScoreBadge = document.getElementById('drillScoreBadge');
-  const submitDrillBtn = document.getElementById('submitDrillBtn');
-  const gapsSection = document.getElementById('gapsSection');
-  const gapsList = document.getElementById('gapsList');
-  const liveNotesList = document.getElementById('liveNotesList');
-  const coreTierStrip = document.getElementById('coreTierStrip');
-  const coreCardsList = document.getElementById('coreCardsList');
-  const refCountTag = document.getElementById('refCountTag');
-  const notebookPathBar = document.getElementById('notebookPathBar');
-  const openIngestBtn = document.getElementById('openIngestBtn');
-  const ingestOverlay = document.getElementById('ingestOverlay');
-  const closeIngestBtn = document.getElementById('closeIngestBtn');
-  const ingestForm = document.getElementById('ingestForm');
-  const ingestTopic = document.getElementById('ingestTopic');
-  const ingestSources = document.getElementById('ingestSources');
-  const ingestFilePicker = document.getElementById('ingestFilePicker');
-  const ingestFileStatus = document.getElementById('ingestFileStatus');
-  const ingestGoal = document.getElementById('ingestGoal');
-  const ingestHint = document.getElementById('ingestHint');
-  const ingestSubmitBtn = document.getElementById('ingestSubmitBtn');
-  const openNotebookViewBtn = document.getElementById('openNotebookViewBtn');
-  const notebookView = document.getElementById('notebookView');
-  const nbPathLabel = document.getElementById('nbPathLabel');
-  const nbArticle = document.getElementById('nbArticle');
-  const nbBackToStudyBtn = document.getElementById('nbBackToStudyBtn');
-  const nbPrintBtn = document.getElementById('nbPrintBtn');
-  const nbDownloadBtn = document.getElementById('nbDownloadBtn');
-  let notebookMode = false;
-  let uploadedFiles = [];
-  let lastSpotlightId = '';
 
   let appState = {
     revision: 0,
@@ -83,6 +38,7 @@
   let lastCustomHtml = '';
   let paused = false;
   let interactTimer = null;
+  const lab = window.createPhysicsLab(canvas, telemetryEl, pauseBtn);
 
   // Dynamic simulation state
   const sim = {
@@ -225,13 +181,14 @@
 
   function renderControls() {
     const schema = CONTROL_SCHEMAS[appState.scene];
-    sceneBadge.textContent = String(appState.scene || '').toUpperCase();
+    sceneBadge.textContent = document.querySelector('.scene-pills .active')?.textContent?.toUpperCase() || '';
     controlsList.replaceChildren();
     if (!schema) {
       controlsDrawer.hidden = true;
       return;
     }
     controlsDrawer.hidden = false;
+    if (window.innerWidth < 640) controlsDrawer.classList.add('collapsed');
     for (const field of schema) {
       const val = appState.params[field.key];
       if (field.type === 'checkbox') {
@@ -334,51 +291,36 @@
     appState = next;
     lastAppliedRevision = typeof next.revision === 'number' ? next.revision : lastAppliedRevision + 1;
     paused = Boolean(appState.params?.paused);
-    pauseBtn.textContent = paused ? '▶' : '⏸';
+    if (pauseBtn) pauseBtn.textContent = paused ? '▶' : '⏸';
 
-    titleEl.textContent = appState.title || 'Eris Interactive Stage';
+    titleEl.textContent = appState.title || 'Eris Focus Desk';
     subtitleEl.textContent = appState.subtitle || '';
     standbyOverlay.hidden = appState.visible !== false;
 
     document.querySelectorAll('.scene-pills .pill').forEach(btn => {
-      const target = notebookMode ? 'notebook_view' : appState.scene;
-      btn.classList.toggle('active', btn.dataset.scene === target);
+      btn.classList.toggle('active', btn.dataset.scene === appState.scene);
     });
 
-    if (notebookMode) {
-      sandboxFrame.hidden = true;
-      studyBoard.hidden = true;
-      notebookView.hidden = false;
-      controlsDrawer.hidden = true;
-      telemetryEl.innerHTML = '';
-      refreshNotebookView();
-    } else if (appState.scene === 'custom_html') {
+    if (appState.scene === 'custom_html') {
       sandboxFrame.hidden = false;
-      studyBoard.hidden = true;
-      notebookView.hidden = true;
       telemetryEl.innerHTML = '';
       if (appState.custom_html !== lastCustomHtml) {
         lastCustomHtml = appState.custom_html || '';
         sandboxFrame.srcdoc = lastCustomHtml;
       }
-    } else if (appState.scene === 'study_board') {
-      sandboxFrame.hidden = true;
-      studyBoard.hidden = false;
-      notebookView.hidden = true;
-      controlsDrawer.hidden = true;
-      telemetryEl.innerHTML = '';
-      renderStudyBoard(appState.study || null);
     } else {
       sandboxFrame.hidden = true;
-      studyBoard.hidden = true;
-      notebookView.hidden = true;
     }
 
     renderControls();
     renderPrompt();
+    lab.sync(appState);
+    controlsToggle.hidden = !!appState.lab;
     if (sceneChanged || (appState.scene === 'pendulum' && prevAngle !== appState.params?.angle_deg && !sim.draggingPendulum)) {
       resetSimulationState();
     }
+    window.__ERIS_LAST_DESK_STATE__ = appState;
+    window.dispatchEvent(new CustomEvent('eris:desk-state', { detail: appState }));
   }
 
   function renderStudyBoard(study) {
@@ -574,6 +516,7 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   window.addEventListener('resize', resizeCanvas);
+  new ResizeObserver(resizeCanvas).observe(canvas);
   resizeCanvas();
 
   function drawGrid(w, h, step = 40) {
@@ -624,6 +567,11 @@
     ).join('');
   }
 
+  function drawingWidth(w) {
+    return controlsDrawer.classList.contains('collapsed') || !controlsDrawer.offsetWidth
+      ? w : Math.max(260, w - controlsDrawer.offsetWidth - 24);
+  }
+
   // --- SCENE 1: PENDULUM (RK4) ---
   function stepPendulum(dt, w, h) {
     const p = appState.params;
@@ -652,10 +600,10 @@
       if (sim.history.length > 180) sim.history.shift();
     }
 
-    const usableW = controlsDrawer.classList.contains('collapsed') ? w : Math.max(360, w - 240);
+    const usableW = drawingWidth(w);
     sim.pivot.x = usableW * 0.5;
     sim.pivot.y = Math.max(92, h * 0.19);
-    sim.pixelsPerMeter = Math.min(usableW * 0.38, (h - sim.pivot.y - 110)) / Math.max(1.8, L);
+    sim.pixelsPerMeter = Math.min(usableW * 0.38, Math.max(50, h - sim.pivot.y - 110)) / Math.max(1.8, L);
     const armPx = L * sim.pixelsPerMeter;
     sim.bob.x = sim.pivot.x + Math.sin(sim.theta) * armPx;
     sim.bob.y = sim.pivot.y + Math.cos(sim.theta) * armPx;
@@ -680,7 +628,7 @@
     // Angle arc
     if (Math.abs(sim.theta) > 0.03) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(167, 139, 250, 0.7)';
+      ctx.strokeStyle = 'rgba(130, 190, 220, 0.7)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       const startA = Math.PI / 2;
@@ -694,7 +642,7 @@
     if (sim.trail.length > 2) {
       for (let i = 1; i < sim.trail.length; i++) {
         const alpha = (i / sim.trail.length) * 0.55;
-        ctx.strokeStyle = `rgba(56, 189, 248, ${alpha.toFixed(3)})`;
+        ctx.strokeStyle = `rgba(239, 185, 106, ${alpha.toFixed(3)})`;
         ctx.lineWidth = 2 + (i / sim.trail.length) * 2.5;
         ctx.beginPath();
         ctx.moveTo(sim.trail[i - 1].x, sim.trail[i - 1].y);
@@ -702,6 +650,21 @@
         ctx.stroke();
       }
     }
+
+    // Graduated brass scale
+    ctx.save();
+    ctx.translate(sim.pivot.x,sim.pivot.y);
+    ctx.lineWidth = 1;
+    for (let i=-85;i<=85;i+=5) {
+      ctx.save();
+      ctx.rotate(-i*Math.PI/180);
+      ctx.strokeStyle = i%15===0 ? '#d2b780' : '#827960';
+      ctx.beginPath();ctx.moveTo(0,armPx+26);ctx.lineTo(0,armPx+(i%15===0?36:31));ctx.stroke();
+      ctx.restore();
+    }
+    ctx.fillStyle = '#bb9256';
+    ctx.fillRect(-46,-7,92,6);
+    ctx.restore();
 
     // Ceiling mount
     ctx.save();
@@ -715,7 +678,7 @@
     // Rod
     const rodGrad = ctx.createLinearGradient(sim.pivot.x, sim.pivot.y, sim.bob.x, sim.bob.y);
     rodGrad.addColorStop(0, 'rgba(148, 163, 184, 0.55)');
-    rodGrad.addColorStop(1, 'rgba(56, 189, 248, 0.95)');
+    rodGrad.addColorStop(1, '#ddb274');
     ctx.strokeStyle = rodGrad;
     ctx.lineWidth = 2.6;
     ctx.beginPath();
@@ -734,17 +697,17 @@
       const v = sim.omega * L;
       const vx = Math.cos(sim.theta) * v * 26;
       const vy = -Math.sin(sim.theta) * v * 26;
-      drawArrow(sim.bob.x, sim.bob.y, sim.bob.x + vx, sim.bob.y + vy, '#34d399', 'v');
+      drawArrow(sim.bob.x, sim.bob.y, sim.bob.x + vx, sim.bob.y + vy, '#7edabe', 'v');
       drawArrow(sim.bob.x, sim.bob.y, sim.bob.x, sim.bob.y + m * g * 4.5, '#fbbf24', 'P');
     }
 
-    // Glowing bob
-    ctx.shadowColor = 'rgba(56, 189, 248, 0.75)';
+    // Brass bob
+    ctx.shadowColor = '#0009';
     ctx.shadowBlur = 22;
     const bobGrad = ctx.createRadialGradient(sim.bob.x - 6, sim.bob.y - 6, 3, sim.bob.x, sim.bob.y, 20);
-    bobGrad.addColorStop(0, '#e0f2fe');
-    bobGrad.addColorStop(0.45, '#38bdf8');
-    bobGrad.addColorStop(1, '#6366f1');
+    bobGrad.addColorStop(0, '#fff0c4');
+    bobGrad.addColorStop(0.45, '#e6b360');
+    bobGrad.addColorStop(1, '#714227');
     ctx.fillStyle = bobGrad;
     ctx.beginPath();
     ctx.arc(sim.bob.x, sim.bob.y, 18, 0, Math.PI * 2);
@@ -752,8 +715,8 @@
     ctx.restore();
 
     // Mini θ(t) sparkline bottom-left
-    if (sim.history.length > 4) {
-      const sx = 20, sy = h - (socraticHud.hidden ? 82 : 168), sw = 180, sh = 54;
+    if (sim.history.length > 4 && h > 385 && usableW > 490 && !document.body.classList.contains('cinema')) {
+      const sx = 20, sy = h - (socraticHud.hidden ? 126 : 202), sw = 180, sh = 54;
       ctx.save();
       ctx.fillStyle = 'rgba(13, 20, 36, 0.65)';
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
@@ -761,7 +724,7 @@
       ctx.roundRect(sx, sy, sw, sh, 10);
       ctx.fill();
       ctx.stroke();
-      ctx.strokeStyle = 'rgba(167, 139, 250, 0.9)';
+      ctx.strokeStyle = 'rgba(130, 190, 220, 0.9)';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       sim.history.forEach((val, i) => {
@@ -806,11 +769,11 @@
       if (sim.projT > tFlight + 0.65) sim.projT = 0;
     }
     const t = Math.min(sim.projT, tFlight);
-    const usableW = controlsDrawer.classList.contains('collapsed') ? w : Math.max(360, w - 260);
-    const padL = 56, padB = socraticHud.hidden ? 64 : 155, padT = 82;
+    const usableW = drawingWidth(w);
+    const padL = 56, padB = socraticHud.hidden ? 90 : 155, padT = 82;
     const scaleX = (usableW - padL - 40) / Math.max(20, range * 1.12);
     const scaleY = (h - padB - padT) / Math.max(10, maxH * 1.25);
-    const scale = Math.min(scaleX, scaleY);
+    const scale = Math.max(.1, Math.min(scaleX, scaleY));
     const toX = x => padL + x * scale;
     const toY = y => h - padB - y * scale;
 
@@ -823,9 +786,32 @@
     ctx.lineTo(usableW - 18, toY(0));
     ctx.stroke();
 
+    // A graduated range and a brass sight at the launch point.
+    ctx.fillStyle = '#c5cec1';
+    ctx.font = '11px Consolas, monospace';
+    ctx.textAlign = 'center';
+    const tick = 10 ** Math.ceil(Math.log10(35 / Math.max(.1,scale)));
+    for (let metre = 0; metre <= range && toX(metre) < usableW; metre += tick) {
+      const x = toX(metre);
+      ctx.fillRect(x, toY(0), 1, 5);
+      ctx.fillText(metre + ' m', x, toY(0) + 17);
+    }
+    ctx.fillStyle = '#8d704a';
+    ctx.fillRect(padL-7,toY(h0),14,h0*scale);
+    ctx.save();
+    ctx.translate(padL,toY(h0));
+    ctx.rotate(-Math.atan2(vy0,vx0));
+    ctx.fillStyle = '#bf8b50'; ctx.fillRect(-32,-8,34,16);
+    ctx.fillStyle = '#ffe19e'; ctx.fillRect(-32,-6,34,4);
+    ctx.fillStyle = '#88613f'; ctx.fillRect(-4,-11,6,22);
+    ctx.restore();
+    ctx.fillStyle = '#f0b84b';
+    ctx.fillRect(toX(range)-1,toY(0)-36,2,36);
+    ctx.fillStyle = '#d76543';ctx.fillRect(toX(range)+1,toY(0)-36,15,10);
+
     // Full trajectory dashed
     ctx.setLineDash([6, 6]);
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.4)';
+    ctx.strokeStyle = 'rgba(239, 185, 106, 0.4)';
     ctx.lineWidth = 2;
     ctx.beginPath();
     for (let i = 0; i <= 80; i++) {
@@ -838,7 +824,7 @@
     ctx.setLineDash([]);
 
     // Active trail
-    ctx.strokeStyle = '#38bdf8';
+    ctx.strokeStyle = '#f0be74';
     ctx.lineWidth = 3;
     ctx.beginPath();
     for (let i = 0; i <= 50; i++) {
@@ -854,12 +840,12 @@
     const by = toY(Math.max(0, h0 + vy0 * t - 0.5 * g * t * t));
     const vy = vy0 - g * t;
     if (p.show_vectors) {
-      drawArrow(bx, by, bx + vx0 * 2.2, by, '#34d399', 'vx');
-      drawArrow(bx, by, bx, by - vy * 2.2, '#a78bfa', 'vy');
+      drawArrow(bx, by, bx + vx0 * 2.2, by, '#7edabe', 'vx');
+      drawArrow(bx, by, bx, by - vy * 2.2, '#8dcbe3', 'vy');
     }
-    ctx.shadowColor = 'rgba(56, 189, 248, 0.8)';
+    ctx.shadowColor = 'rgba(239, 185, 106, 0.8)';
     ctx.shadowBlur = 18;
-    ctx.fillStyle = '#38bdf8';
+    ctx.fillStyle = '#f0be74';
     ctx.beginPath();
     ctx.arc(bx, by, 10, 0, Math.PI * 2);
     ctx.fill();
@@ -882,7 +868,7 @@
     const speed = Number(p.speed ?? 1.0);
     if (!paused) sim.waveT += dt * speed;
 
-    const usableW = controlsDrawer.classList.contains('collapsed') ? w : Math.max(360, w - 260);
+    const usableW = drawingWidth(w);
     const midY = h * 0.52;
     const ampScale = Math.min(h * 0.14, 95);
 
@@ -899,7 +885,7 @@
       ctx.lineWidth = width;
       if (glow) {
         ctx.shadowColor = color;
-        ctx.shadowBlur = 14;
+        ctx.shadowBlur = 5;
       }
       ctx.beginPath();
       const steps = 240;
@@ -913,11 +899,11 @@
       ctx.restore();
     };
 
-    drawCurve(k => a1 * Math.sin(k * f1 - sim.waveT * 2.5), 'rgba(56, 189, 248, 0.35)', 1.5);
-    drawCurve(k => a2 * Math.sin(k * f2 - sim.waveT * 2.5 + phase), 'rgba(167, 139, 250, 0.35)', 1.5);
+    drawCurve(k => a1 * Math.sin(k * f1 - sim.waveT * 2.5), 'rgba(239, 185, 106, 0.35)', 1.5);
+    drawCurve(k => a2 * Math.sin(k * f2 - sim.waveT * 2.5 + phase), 'rgba(130, 190, 220, 0.35)', 1.5);
     drawCurve(
       k => a1 * Math.sin(k * f1 - sim.waveT * 2.5) + a2 * Math.sin(k * f2 - sim.waveT * 2.5 + phase),
-      '#38bdf8',
+      '#f0be74',
       3.0,
       true
     );
@@ -937,8 +923,8 @@
     const fn = compileMathExpression(expr);
     const xmin = Number(p.xmin ?? -6), xmax = Number(p.xmax ?? 6);
     const x0 = Math.max(xmin, Math.min(xmax, Number(p.x0 ?? 1.2)));
-    const usableW = controlsDrawer.classList.contains('collapsed') ? w : Math.max(360, w - 260);
-    const left = 52, right = usableW - 26, top = 74, bottom = h - (socraticHud.hidden ? 48 : 148);
+    const usableW = drawingWidth(w);
+    const left = 52, right = usableW - 26, top = 86, bottom = h - (socraticHud.hidden ? 78 : 148);
     const ymin = -4.5, ymax = 4.5;
     sim.plotBounds = { left, right, top, bottom, xmin, xmax, ymin, ymax };
 
@@ -968,7 +954,7 @@
 
     // Derivative curve
     if (p.show_derivative) {
-      ctx.strokeStyle = 'rgba(167, 139, 250, 0.45)';
+      ctx.strokeStyle = 'rgba(130, 190, 220, 0.45)';
       ctx.lineWidth = 1.8;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
@@ -985,9 +971,9 @@
     }
 
     // Main f(x) curve
-    ctx.strokeStyle = '#38bdf8';
+    ctx.strokeStyle = '#f0be74';
     ctx.lineWidth = 2.8;
-    ctx.shadowColor = 'rgba(56, 189, 248, 0.65)';
+    ctx.shadowColor = 'rgba(239, 185, 106, 0.65)';
     ctx.shadowBlur = 12;
     ctx.beginPath();
     let started = false;
@@ -1007,7 +993,7 @@
     if (Number.isFinite(y0) && Number.isFinite(slope)) {
       if (p.show_tangent) {
         const dx = (xmax - xmin) * 0.22;
-        ctx.strokeStyle = '#34d399';
+        ctx.strokeStyle = '#7edabe';
         ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.moveTo(toX(x0 - dx), toY(y0 - slope * dx));
@@ -1016,7 +1002,7 @@
       }
       ctx.fillStyle = '#fbbf24';
       ctx.shadowColor = 'rgba(251, 191, 36, 0.8)';
-      ctx.shadowBlur = 14;
+      ctx.shadowBlur = 5;
       ctx.beginPath();
       ctx.arc(toX(x0), toY(y0), 7.5, 0, Math.PI * 2);
       ctx.fill();
@@ -1098,8 +1084,11 @@
     lastTs = now;
     const rect = canvas.getBoundingClientRect();
     const w = rect.width, h = rect.height;
+    if (!w || !h) { requestAnimationFrame(frame); return; }
     ctx.clearRect(0, 0, w, h);
-    if (appState.scene !== 'custom_html' && appState.scene !== 'study_board') {
+    if (appState.lab) {
+      if (w && h && appState.visible) lab.frame(dt, w, h);
+    } else if (appState.scene !== 'custom_html' && appState.scene !== 'study_board') {
       drawGrid(w, h);
       if (appState.scene === 'pendulum') stepPendulum(dt, w, h);
       else if (appState.scene === 'projectile') stepProjectile(dt, w, h);
@@ -1110,82 +1099,9 @@
   }
   requestAnimationFrame(frame);
 
-  function escapeHtml(s) {
-    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-
-  function renderInlineMd(text) {
-    return String(text ?? '').split(/(`[^`\n]+`)/g).map(part => {
-      if (part.startsWith('`') && part.endsWith('`')) return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
-      let s = escapeHtml(part);
-      s = s.replace(/\[(TRAP|RULE|GAP_FIX|SUMMARY)\]/g, (_, t) => `<span class="nb-badge ${t.toLowerCase()}">${t}</span>`);
-      s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-      s = s.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>');
-      s = s.replace(/(?<!_)_([^_\n]+)_(?!_)/g, '<em>$1</em>');
-      return s;
-    }).join('');
-  }
-
-  function renderNotebookMarkdown(md) {
-    const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
-    const out = [];
-    let i = 0;
-    while (i < lines.length) {
-      const ln = lines[i].trim();
-      if (!ln) { i++; continue; }
-      const h = /^(#{1,3})\s+(.+)$/.exec(ln);
-      if (h) {
-        out.push(`<h${h[1].length}>${renderInlineMd(h[2])}</h${h[1].length}>`);
-        i++; continue;
-      }
-      if (ln.startsWith('>')) {
-        const q = [];
-        while (i < lines.length && lines[i].trim().startsWith('>')) q.push(lines[i++].trim().replace(/^>\s?/, ''));
-        out.push(`<blockquote>${renderInlineMd(q.join(' '))}</blockquote>`);
-        continue;
-      }
-      if (ln.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:\-|]+\|/.test(lines[i + 1])) {
-        const splitRow = r => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(x => x.trim());
-        const headers = splitRow(ln);
-        i += 2;
-        const rows = [];
-        while (i < lines.length && lines[i].includes('|')) rows.push(splitRow(lines[i++]));
-        const thead = '<thead><tr>' + headers.map(c => `<th>${renderInlineMd(c)}</th>`).join('') + '</tr></thead>';
-        const tbody = '<tbody>' + rows.map(r => '<tr>' + headers.map((_, idx) => `<td>${renderInlineMd(r[idx] || '')}</td>`).join('') + '</tr>').join('') + '</tbody>';
-        out.push(`<div class="nb-table-wrap"><table>${thead}${tbody}</table></div>`);
-        continue;
-      }
-      if (/^[-*]\s+/.test(ln)) {
-        const items = [];
-        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) items.push(lines[i++].trim().replace(/^[-*]\s+/, ''));
-        out.push('<ul>' + items.map(it => `<li>${renderInlineMd(it)}</li>`).join('') + '</ul>');
-        continue;
-      }
-      out.push(`<p>${renderInlineMd(ln)}</p>`);
-      i++;
-    }
-    return out.join('\n');
-  }
-
-  async function refreshNotebookView() {
-    try {
-      const resp = await fetch('/api/study/notebook', { cache: 'no-store' });
-      const data = await resp.json();
-      nbPathLabel.textContent = data.path || 'Sổ tay sống tự cập nhật theo thời gian thực';
-      nbArticle.innerHTML = renderNotebookMarkdown(data.markdown || '');
-    } catch {}
-  }
-
-  // UI controls
+  // UI controls (60fps Lab)
   document.querySelectorAll('.scene-pills .pill').forEach(btn => {
     btn.addEventListener('click', () => {
-      if (btn.dataset.scene === 'notebook_view') {
-        notebookMode = true;
-        lastAppliedRevision = -1;
-        applyState({ ...appState, revision: (appState.revision || 0) + 0.001 });
-        return;
-      }
-      notebookMode = false;
       fetch('/api/demo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1194,128 +1110,43 @@
     });
   });
 
-  openNotebookViewBtn?.addEventListener('click', () => {
-    notebookMode = true;
-    applyState({ ...appState, revision: (appState.revision || 0) + 0.001 });
-  });
-
-  nbBackToStudyBtn?.addEventListener('click', () => {
-    notebookMode = false;
-    applyState({ ...appState, revision: (appState.revision || 0) + 0.001 });
-  });
-
-  nbPrintBtn?.addEventListener('click', () => window.print());
-  nbDownloadBtn?.addEventListener('click', () => window.open('/api/study/export', '_blank'));
-
-  pauseBtn.addEventListener('click', () => {
+  pauseBtn?.addEventListener('click', () => {
+    if (appState.lab) return lab.togglePause();
     paused = !paused;
     appState.params.paused = paused;
     pauseBtn.textContent = paused ? '▶' : '⏸';
   });
 
-  resetBtn.addEventListener('click', () => resetSimulationState());
-  controlsToggle.addEventListener('click', () => controlsDrawer.classList.toggle('collapsed'));
-  hintToggle.addEventListener('click', () => { socraticHint.hidden = !socraticHint.hidden; });
-  wakeBtn.addEventListener('click', () => {
+  resetBtn?.addEventListener('click', () => appState.lab ? lab.reset() : resetSimulationState());
+  controlsToggle?.addEventListener('click', () => controlsDrawer.classList.toggle('collapsed'));
+  hintToggle?.addEventListener('click', () => { socraticHint.hidden = !socraticHint.hidden; });
+  wakeBtn?.addEventListener('click', () => {
     fetch('/api/demo', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scene: appState.scene || 'pendulum' }),
+      body: JSON.stringify({ scene: appState.scene || 'study_board' }),
     }).catch(() => {});
   });
 
+  const cinemaBtn = document.getElementById('cinemaBtn');
+  function cinema(active) {
+    document.body.classList.toggle('cinema', active);
+    cinemaBtn.setAttribute('aria-pressed', String(active));
+    cinemaBtn.title = active ? 'Hiện thanh công cụ (Esc)' : 'Ẩn thanh công cụ (F)';
+  }
+  cinemaBtn.addEventListener('click', () => cinema(!document.body.classList.contains('cinema')));
   window.addEventListener('keydown', e => {
-    if (e.code === 'Space' && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
-      e.preventDefault();
-      pauseBtn.click();
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+    if (!document.getElementById('tabLab').hidden) {
+      if (e.code === 'KeyF') cinemaBtn.click();
+      if (e.code === 'Escape') cinema(false);
     }
-  });
-
-  goalSwitcher.querySelectorAll('button').forEach(btn => {
-    btn.addEventListener('click', () => {
-      fetch('/api/study/goal', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ goal_mode: btn.dataset.goal }),
-      }).catch(() => {});
-    });
-  });
-
-  nextAnchorBtn.addEventListener('click', () => {
-    fetch('/api/study/next', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
-  });
-
-  submitDrillBtn.addEventListener('click', () => {
-    const answer = (drillInput.value || '').trim();
-    if (!answer) return;
-    submitDrillBtn.disabled = true;
-    drillFeedback.textContent = 'Worker đang chấm theo thang điểm…';
-    fetch('/api/study/drill_answer', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answer }),
-    })
-      .finally(() => { submitDrillBtn.disabled = false; });
-  });
-
-  exportNotesBtn.addEventListener('click', () => {
-    window.open('/api/study/export', '_blank');
-  });
-
-  openIngestBtn.addEventListener('click', () => {
-    ingestOverlay.hidden = false;
-    ingestTopic.focus();
-  });
-
-  closeIngestBtn.addEventListener('click', () => {
-    ingestOverlay.hidden = true;
-  });
-
-  ingestFilePicker.addEventListener('change', async () => {
-    uploadedFiles = [];
-    const list = Array.from(ingestFilePicker.files || []).slice(0, 8);
-    for (const file of list) {
-      try {
-        const text = await file.text();
-        uploadedFiles.push({ name: file.name, content: text.slice(0, 18000) });
-      } catch {}
-    }
-    ingestFileStatus.textContent = uploadedFiles.length
-      ? `Đã chọn ${uploadedFiles.length} file: ${uploadedFiles.map(f => f.name).join(', ')}`
-      : 'Chưa chọn file thêm';
-  });
-
-  ingestForm.addEventListener('submit', async ev => {
-    ev.preventDefault();
-    const topic = (ingestTopic.value || '').trim();
-    const sourcesText = (ingestSources.value || '').trim();
-    if (!sourcesText && !uploadedFiles.length) {
-      ingestHint.textContent = 'Hãy dán ít nhất 1 URL / đường dẫn file / ghi chú hoặc chọn file từ máy.';
-      return;
-    }
-    ingestSubmitBtn.disabled = true;
-    ingestHint.textContent = 'Đang gửi sang Worker tổng hợp đa nguồn…';
-    try {
-      const resp = await fetch('/api/study/synthesize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          topic: topic || 'Tổng hợp đa nguồn',
-          sources_text: sourcesText,
-          files: uploadedFiles,
-          goal_mode: ingestGoal.value || 'deep_mastery',
-        }),
-      });
-      if (!resp.ok) throw new Error('failed');
-      ingestOverlay.hidden = true;
-      uploadedFiles = [];
-      ingestFilePicker.value = '';
-      ingestFileStatus.textContent = 'Chưa chọn file thêm';
-      ingestHint.textContent = 'Worker sẽ đọc nguồn, tự cảnh báo trang bị paywall và nạp báo cáo nén lên Spotlight.';
-    } catch {
-      ingestHint.textContent = 'Chưa gửi được — kiểm tra server đang chạy.';
-    } finally {
-      ingestSubmitBtn.disabled = false;
+    if (e.code === 'Space') {
+      const labPane = document.getElementById('tabLab');
+      if (labPane && !labPane.hidden) {
+        e.preventDefault();
+        pauseBtn?.click();
+      }
     }
   });
 

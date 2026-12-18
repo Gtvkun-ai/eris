@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Fast-Loop Study Conductor — produces a compact (<2.4 KB) pedagogical brief for DeepSeek Voice.
+"""Fast-Loop Study Conductor — produces a structured pedagogical brief for DeepSeek Voice.
 
 DeepSeek never blocks on or ingests raw 400-page PDFs. Instead it reads this tiny structured brief
 from the Shared Blackboard so Eris knows:
@@ -15,6 +15,57 @@ import json
 from typing import Any
 
 from .blackboard import StudyBlackboard
+from .study_context import StudyContext
+
+
+def encode_voice_brief(brief: dict[str, Any]) -> str:
+    """Keep the prompt valid JSON. Fit individual fields, never slice the serialized object."""
+    budget = 5900  # Also fits ToolRegistry.execute (6,000 characters).
+
+    def encode(obj: Any) -> str:
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+    def fits(obj: Any) -> bool:
+        return len(encode(obj).encode("utf-8")) <= budget
+
+    if fits(brief):
+        return encode(brief)
+
+    def compact(value: Any, limit: int) -> Any:
+        if isinstance(value, str):
+            return value[:limit]
+        if isinstance(value, list):
+            return [compact(item, limit) for item in value[:7]]
+        if isinstance(value, dict):
+            return {k: compact(v, limit) for k, v in value.items()}
+        return value
+
+    # Reserve space for evidence, teaching instructions and all five scout stops before metadata.
+    result: dict[str, Any] = {}
+    for limit in (160, 80, 40):
+        view = compact(brief.get("user_viewing") or {}, limit)
+        view["page_text"] = str(brief.get("user_viewing", {}).get("page_text", ""))[:limit * 4]
+        result = {
+            "user_viewing": view,
+            "lesson": compact(brief.get("lesson"), limit),
+            "contract": compact(brief.get("contract"), limit),
+            "directive": str(brief.get("directive", ""))[:limit * 3],
+            "active_skeleton": compact(brief.get("active_skeleton"), limit),
+            "reading_state": brief.get("reading_state"),
+        }
+        if brief.get("lesson"):
+            result["lesson"]["token"] = brief["lesson"]["token"]
+        if fits(result):
+            break
+    if not fits(result):
+        return encode({"user_viewing": {"page": view.get("page")}, "directive": "Kiểm tra lại trang trước khi giảng."})
+    for key in ("active_drill", "skip_guidance", "active_prefetch", "unresolved_gaps", "progress",
+                "core_10_roadmap", "ready_inbox", "worker_status", "step", "active_anchor", *brief):
+        if key in brief and key not in result:
+            candidate = {**result, key: compact(brief[key], 160)}
+            if fits(candidate):
+                result = candidate
+    return encode(result)
 
 
 class StudyConductor:
@@ -27,10 +78,12 @@ class StudyConductor:
         kmap = snap.get("knowledge_map") or {}
         contract = snap.get("learning_contract") or {}
         active_id = str(snap.get("active_anchor_id") or "")
-        anchor = self.bb.get_anchor(active_id) if active_id else None
+        anchor = next((x for x in doc.get("anchors", []) if x.get("anchor_id") == active_id), None)
         focus = snap.get("user_focus") or {}
         focus_id = str(focus.get("anchor_id") or "")
         focus_status = str(focus.get("status") or "unseen")
+        context = StudyContext(snap)
+        pdf_v = context.pdf
         step = str(snap.get("step") or "diagnose")
         goal_mode = str(snap.get("goal_mode") or "deep_mastery")
         worker_status = str(snap.get("worker_status") or "idle")
@@ -78,14 +131,14 @@ class StudyConductor:
         elif active_id and focus_id and focus_id != active_id:
             reading_state = "looking_wrong_line"
             directive = (
-                f"Người học đang bấm xem dòng {focus_id} (khác dòng spotlight {active_id}). "
-                "Hỏi xem họ có đang tò mò đoạn đó không để chiều theo mạch họ đang nhìn."
+                "Người học vừa chạm vào một mục khác trên bảng (TUYỆT ĐỐI không đọc mã p1_l... ra miệng!). "
+                "Cứ nói chuyện theo đúng trang PDF/nội dung họ đang xem."
             )
         elif active_id and active_id not in (snap.get("read_anchors") or []) and focus_status != "read":
             reading_state = "not_read_yet"
             directive = (
-                f"Dòng {active_id} đang bật sáng trên bảng. Nếu user lười đọc thì cứ tự kể gọn ý chính của dòng này "
-                "bằng giọng nói tự nhiên thay vì bắt ép họ đọc chữ."
+                "Nếu đang giảng sách PDF, dùng `stage_cues` với `op=\"open_pdf\"` hoặc `op=\"highlight\"` (page + quote thật trong sách) "
+                "hoặc `op=\"concept\"` để lật bảng kiến thức nền, KHÔNG nhắc mã p1_l... ra miệng."
             )
         else:
             reading_state = "read_confirmed"
@@ -108,7 +161,11 @@ class StudyConductor:
         prefetched_keys = list((snap.get("prefetched_topics") or {}).keys())[-4:]
         # Include snippet of the most relevant prefetched topic if one is marked discussing/pending
         active_prefetch = None
-        for c in kmap.get("core_10") or []:
+        candidates = sorted(kmap.get("core_10") or [], key=lambda t: (
+            not (int(t.get("start_page") or 0) <= context.page <= int(t.get("end_page") or 0)),
+            int(t.get("start_page") or 0) < context.page,
+        ))
+        for c in candidates:
             cid = str(c.get("id") or "")
             if cid in (snap.get("prefetched_topics") or {}) and c.get("status") != "understood":
                 pf = snap["prefetched_topics"][cid]
@@ -116,10 +173,45 @@ class StudyConductor:
                     "topic_id": cid,
                     "pain_point": str(pf.get("pain_point") or "")[:160],
                     "core_idea": str(pf.get("core_idea") or "")[:180],
+                    "example": str(pf.get("real_example") or "")[:220],
                     "trap": str(pf.get("interview_trap") or "")[:140],
                 }
                 break
 
+        cur_page = context.page
+        chapters = list(pdf_v.get("chapters") or [])
+        cur_chapter = context.chapter
+        core_list = list(kmap.get("core_10") or [])
+        cur_is_core = any(
+            int(c.get("start_page") or 0) <= cur_page <= int(c.get("end_page") or 0)
+            for c in core_list
+        )
+        next_core = next(
+            (
+                {"id": c.get("id"), "title": c.get("title"), "start_page": int(c.get("start_page") or 1)}
+                for c in core_list
+                if int(c.get("start_page") or 0) > cur_page and c.get("status") != "understood"
+            ),
+            None,
+        )
+        skip_guidance = {
+            "current_chapter": (
+                f"Ch.{cur_chapter['number']} {cur_chapter['title']} (Tr.{cur_chapter['start_page']}-{cur_chapter['end_page']})"
+                if cur_chapter
+                else ""
+            ),
+            "total_chapters": len(chapters),
+            "is_core_chapter": cur_is_core,
+            "next_core_chapter": next_core,
+        }
+
+        if pdf_v.get("path") and step == "drill" and snap.get("active_drill"):
+            reading_state = "waiting_drill_answer"
+            directive = "Đối chiếu câu trả lời với bài tập và tiêu chí. Ghi nhận bằng chứng, giải thích phần còn thiếu."
+        elif pdf_v.get("path"):
+            reading_state = "reading_pdf"
+            directive = ("Ưu tiên yêu cầu mới và chữ trên trang. Dùng ví dụ theo trình độ, kiểm tra bằng câu hỏi "
+                         "vận dụng khi phù hợp. Đọc phần chuẩn bị của Worker thầm, không đọc mã nội bộ.")
         brief: dict[str, Any] = {
             "session_id": snap.get("session_id"),
             "epoch": snap.get("epoch"),
@@ -130,8 +222,12 @@ class StudyConductor:
             "doc_title": str(kmap.get("title") or doc.get("title") or ""),
             "total_pages": int(kmap.get("total_pages") or doc.get("total_pages") or 0),
             "notebook_path": str(snap.get("notebook_path") or ""),
+            "active_tab": str(snap.get("active_tab") or "pdf"),
+            "user_viewing": context.viewing(),
+            "lesson": context.lesson() if pdf_v.get("path") else {},
             "contract": contract,
             "core_10_roadmap": core_summary,
+            "skip_guidance": skip_guidance,
             "reference_70_count": len(kmap.get("reference_70") or []),
             "prefetched_ready": prefetched_keys,
             "ready_inbox": [{"kind": x.get("kind"), "summary": x.get("summary")} for x in unconsumed_inbox[-2:]],
@@ -153,17 +249,25 @@ class StudyConductor:
         }
         if active_prefetch:
             brief["active_prefetch"] = active_prefetch
+        if context.skeleton:
+            sk = context.skeleton
+            brief["active_skeleton"] = {
+                "scope": str(sk.get("scope") or "")[:70],
+                "pages": f"{sk.get('start_page', 1)}-{sk.get('end_page', 1)}",
+                "stops": [
+                    {"p": s.get("page"), "t": str(s.get("title") or "")[:55], "g": str(s.get("gist") or "")[:90]}
+                    for s in (sk.get("stops") or [])[:5]
+                ],
+                "skip": str(sk.get("skip_notes") or "")[:140],
+            }
         if snap.get("active_drill"):
             d = snap["active_drill"]
             brief["active_drill"] = {
                 "question": str(d.get("question") or "")[:180],
+                "rubric": [str(x)[:80] for x in d.get("rubric", [])[:5]],
                 "user_answer": str(d.get("user_answer") or "")[:200],
                 "evaluation": d.get("evaluation"),
             }
 
-        # Guarantee compact payload (<2.5 KB) for safe DeepSeek 5103 calls
-        serialized = json.dumps(brief, ensure_ascii=False)
-        if len(serialized.encode("utf-8")) > 2450:
-            brief["active_anchor"]["text"] = brief["active_anchor"]["text"][:100]
-            brief["core_10_roadmap"] = brief["core_10_roadmap"][:4]
+        # The MCP contract remains structured. Apply the prompt budget only at the model boundary.
         return brief

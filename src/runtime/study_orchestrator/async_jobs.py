@@ -21,6 +21,7 @@ from typing import Any, Callable
 import requests
 
 from .blackboard import StudyBlackboard
+from .study_context import StudyContext
 from .doc_ingestor import ingest_document, scan_document_structure
 
 
@@ -43,6 +44,7 @@ class StudyBackgroundManager:
         self.timeout_sec = max(4.0, float(timeout_sec))
         self._job_lock = threading.Lock()
         self._active_threads: list[threading.Thread] = []
+        self._preparing: set[tuple] = set()
 
     def _call_gemini(self, prompt: str) -> str | None:
         if self._llm_caller is not None:
@@ -242,14 +244,18 @@ class StudyBackgroundManager:
         title: str | None = None,
         use_llm: bool = True,
         auto_prefetch_first: bool = True,
+        save_notebook: bool = False,
+        expected_path: str = "",
     ) -> dict[str, Any]:
-        self.bb.set_worker_status("triaging", job_label="Đang quét cấu trúc & phân 3 tầng tri thức…")
+        self.bb.set_worker_status("triaging", job_label="Đang đọc mục lục sách…")
         structure = scan_document_structure(path_or_text, title=title)
         contract = self.bb.snapshot().get("learning_contract") or {}
         core_10, atlas_20, reference_70, engine = self._build_3tier_map(
             structure, contract=contract, use_llm=use_llm
         )
 
+        if expected_path and self.bb.snapshot()["pdf_view"].get("path") != expected_path:
+            return {"ok": False, "error": "stale_document"}
         self.bb.set_knowledge_map(
             title=structure["title"],
             source_path=structure["source_path"],
@@ -258,14 +264,29 @@ class StudyBackgroundManager:
             atlas_20=atlas_20,
             reference_70=reference_70,
         )
-        notebook_path = self.bb.sync_notebook_to_disk()
+        # If this is a real PDF file, wire chapters & total_pages into Focus Desk without clobbering an explicit page/highlight!
+        src_path = str(structure.get("source_path") or "")
+        if src_path and src_path.lower().endswith(".pdf") and Path(src_path).is_file():
+            cur_pv = self.bb.snapshot().get("pdf_view") or {}
+            keep_page = int(cur_pv.get("page") or 0) if cur_pv.get("path") == src_path and int(cur_pv.get("page") or 0) > 1 else None
+            first_pg = keep_page or (int(core_10[0].get("start_page") or 1) if core_10 else 1)
+            self.bb.set_pdf_view(
+                path=src_path,
+                page=first_pg,
+                total_pages=int(structure.get("total_pages") or 1),
+                chapters=list(structure.get("chapters") or []),
+                activate_tab=False,
+            )
+
+        # Earned Notebook: only write `.md` on disk if user has negotiated/learned or caller explicitly asks
+        notebook_path = self.bb.sync_notebook_to_disk(force=save_notebook)
         overview_md = self._build_stage_overview_markdown(structure, core_10, atlas_20, reference_70, notebook_path)
         overview_doc = ingest_document(overview_md, title=structure["title"])
         self.bb.load_document(overview_doc, goal_mode=self.bb.snapshot().get("goal_mode", "deep_mastery"))
 
         summary = (
-            f"Đã lọc xong '{structure['title']}' ({structure['total_pages']} trang): "
-            f"{len(core_10)} trục lõi 10%, {len(reference_70)} mục tra cứu 70% đã ghi vào {Path(notebook_path).name if notebook_path else 'Sổ tay sống'}."
+            f"Đã quét xong '{structure['title']}' ({structure['total_pages']} trang): "
+            f"{len(core_10)} trục lõi sẵn sàng (bắt đầu từ Tr.{core_10[0].get('start_page', 1) if core_10 else 1})."
         )
         self.bb.set_worker_status("ready", job_label="")
         self.bb.push_ready_inbox(
@@ -307,6 +328,7 @@ class StudyBackgroundManager:
     ) -> dict[str, Any]:
         """Fire-and-forget triage so DeepSeek stays completely unblocked to talk & check in."""
         job_id = f"triage_{uuid.uuid4().hex[:6]}"
+        expected_path = self.bb.snapshot()["pdf_view"].get("path", "")
         self.bb.set_worker_status("triaging", job_label="Đang đọc mục lục & dựng sổ tay .md nền…")
 
         def _worker() -> None:
@@ -316,6 +338,7 @@ class StudyBackgroundManager:
                     title=title,
                     use_llm=use_llm,
                     auto_prefetch_first=auto_prefetch_first,
+                    expected_path=expected_path,
                 )
             except Exception as exc:
                 self.bb.set_worker_status("error", job_label=f"Lỗi đọc tài liệu: {exc}")
@@ -380,6 +403,8 @@ class StudyBackgroundManager:
             "real_example": example,
             "interview_trap": interview_trap,
         }
+        if (self.bb.snapshot().get("knowledge_map") or {}).get("source_path") != kmap.get("source_path"):
+            return {"ok": False, "error": "stale_document"}
         self.bb.store_prefetched_topic(topic_id, payload)
         self.bb.update_core_topic(
             topic_id,
@@ -434,3 +459,205 @@ class StudyBackgroundManager:
                 next_prefetched = cid
                 break
         return {"ok": True, "topic_id": topic_id, "status": status, "auto_prefetched_next": next_prefetched}
+
+    def prepare_lesson(self, *, use_llm: bool) -> None:
+        """One background job per chapter. Reuse the current worker and never block speech."""
+        ctx = StudyContext(self.bb.snapshot())
+        chapter = ctx.chapter
+        if not chapter or ctx.skeleton or ctx.snap.get("worker_status") in {"triaging", "scouting"}:
+            return
+        path = ctx.pdf["path"]
+        key = (path, chapter["start_page"], chapter["end_page"])
+        with self._job_lock:
+            if key in self._preparing:
+                return
+            self._preparing.add(key)
+
+        def prepare() -> None:
+            try:
+                if self.bb.snapshot()["pdf_view"]["path"] != path:
+                    return
+                self.run_scout_sync(start_page=key[1], end_page=key[2], use_llm=use_llm)
+                snap = self.bb.snapshot()
+                if snap["pdf_view"]["path"] != path:
+                    return
+                topics = (snap.get("knowledge_map") or {}).get("core_10") or []
+                for item in topics:
+                    if int(item.get("start_page") or 0) > key[2]:
+                        if item["id"] not in snap["prefetched_topics"]:
+                            self.run_prefetch_topic_sync(item["id"], use_llm=use_llm)
+                        break
+            except Exception as exc:
+                self.bb.set_worker_status("error", job_label=f"Lỗi chuẩn bị bài: {exc}")
+            finally:
+                with self._job_lock:
+                    self._preparing.discard(key)
+
+        thread = threading.Thread(target=prepare, name="eris-prepare-lesson", daemon=True)
+        with self._job_lock:
+            self._active_threads = [t for t in self._active_threads if t.is_alive()] + [thread]
+        thread.start()
+
+    def run_scout_sync(
+        self,
+        *,
+        scope: str = "",
+        start_page: int | None = None,
+        end_page: int | None = None,
+        angle: str = "",
+        use_llm: bool = True,
+    ) -> dict[str, Any]:
+        """Silently scout a section/chapter/range into a private 3-5 stop skeleton for Eris."""
+        snap = self.bb.snapshot()
+        pv = snap.get("pdf_view") or {}
+        src_path = str(pv.get("path") or (snap.get("knowledge_map") or {}).get("source_path") or "")
+        total_pages = int(pv.get("total_pages") or (snap.get("knowledge_map") or {}).get("total_pages") or 0)
+        cur_page = StudyContext(snap).page
+        chapters = list(pv.get("chapters") or [])
+
+        # Auto-resolve start/end page from matching chapter or current chapter if omitted
+        resolved_scope = str(scope or "").strip()
+        s_pg = int(start_page) if start_page else 0
+        e_pg = int(end_page) if end_page else 0
+        if not s_pg or not e_pg:
+            matched_ch = None
+            if resolved_scope and chapters:
+                low_scope = resolved_scope.lower()
+                matched_ch = next(
+                    (
+                        c for c in chapters
+                        if low_scope in str(c.get("title") or "").lower()
+                        or f"ch.{c.get('number')}" in low_scope
+                        or f"chapter {c.get('number')}" in low_scope
+                        or f"chương {c.get('number')}" in low_scope
+                    ),
+                    None,
+                )
+            if matched_ch is None and chapters:
+                matched_ch = next(
+                    (c for c in chapters if int(c.get("start_page") or 0) <= cur_page <= int(c.get("end_page") or 0)),
+                    None,
+                )
+            if matched_ch is not None:
+                s_pg = s_pg or int(matched_ch.get("start_page") or cur_page)
+                e_pg = e_pg or int(matched_ch.get("end_page") or (s_pg + 15))
+                if not resolved_scope:
+                    resolved_scope = f"Ch.{matched_ch.get('number')} {matched_ch.get('title')}"
+            else:
+                s_pg = s_pg or cur_page
+                e_pg = e_pg or min(total_pages or (s_pg + 15), s_pg + 15)
+                if not resolved_scope:
+                    resolved_scope = f"Trang {s_pg}–{e_pg}"
+
+        e_pg = min(max(s_pg, e_pg), s_pg + 35)
+        if total_pages > 0:
+            s_pg = max(1, min(s_pg, total_pages))
+            e_pg = max(s_pg, min(e_pg, total_pages))
+
+        self.bb.set_worker_status("scouting", job_label=f"Đang dò khung xương {resolved_scope}…")
+
+        # Extract compact per-page headings/opening lines from PDF (fast, <80ms)
+        page_snippets: list[str] = []
+        fallback_stops: list[dict[str, Any]] = []
+        if src_path and Path(src_path).is_file():
+            try:
+                doc = ingest_document(src_path, start_page=s_pg, end_page=e_pg)
+                by_page: dict[int, list[str]] = {}
+                for a in doc.anchors:
+                    txt = re.sub(r"\s+", " ", a.text).strip()
+                    if not txt:
+                        continue
+                    by_page.setdefault(a.page, []).append(txt)
+                for page_no, lines in by_page.items():
+                    # Prefer a complete question or subsection over a stray line mid-paragraph.
+                    question = re.search(
+                        r"\b(?:what|how|why|which|when|where|can|does|is|tại sao|vì sao|nêu|hãy)\b[^.?!]{6,130}\?",
+                        " ".join(lines), re.IGNORECASE,
+                    )
+                    title = question.group() if question else next(
+                        (line.split(":")[0] for line in lines if 5 <= line.find(":") <= 55), ""
+                    )
+                    page_snippets.append(f"Tr.{page_no}: {title} {' '.join(lines)[:120]}")
+                    if title and len(fallback_stops) < 5:
+                        fallback_stops.append({"page": page_no, "title": title[:85], "gist": ""})
+            except Exception:
+                pass
+
+        stops: list[dict[str, Any]] = []
+        skip_notes = ""
+        engine = "deterministic"
+        if use_llm and page_snippets:
+            contract = snap.get("learning_contract") or {}
+            prompt = (
+                "Bạn là trinh sát chạy ngầm cho gia sư Eris. "
+                f"Hãy lập KHUNG XƯƠNG RIÊNG (chỉ để Eris đọc và tự bàn với người học, không hiện lên UI) cho phần: {resolved_scope} (Tr.{s_pg}–{e_pg}).\n"
+                f"Góc nhìn / mục tiêu: {angle or contract.get('purpose') or 'hiểu bản chất nhanh, bỏ râu ria'}.\n"
+                "Trả về DUY NHẤT JSON hợp lệ:\n"
+                '{"stops":[{"page":173,"title":"Tên ý trụ cột","gist":"1 câu siêu ngắn bản chất"}],"skip_notes":"1 câu ngắn chỉ rõ đoạn/trang nào lặp hoặc râu ria có thể bỏ qua"}\n'
+                "Chỉ chọn 3–5 mốc quan trọng nhất, đúng số trang có thật trong dữ liệu dưới đây:\n\n"
+                + "\n".join(page_snippets[:28])[:4500]
+            )
+            parsed = self._extract_json(self._call_gemini(prompt) or "")
+            if parsed and isinstance(parsed.get("stops"), list) and parsed["stops"]:
+                stops = parsed["stops"][:5]
+                skip_notes = str(parsed.get("skip_notes") or "")[:200]
+                engine = "gemini"
+
+        stops = [s for s in stops if isinstance(s, dict) and str(s.get("page")).isdigit()
+                 and s_pg <= int(s["page"]) <= e_pg and s.get("title")]
+        if not stops:
+            stops = fallback_stops[:5] or [{"page": s_pg, "title": resolved_scope, "gist": f"Bắt đầu từ trang {s_pg}."}]
+            skip_notes = f"Ưu tiên nắm {len(stops)} mốc chính trong Tr.{s_pg}–{e_pg}, lướt qua các câu hỏi lặp."
+
+        current = StudyContext(self.bb.snapshot())
+        if current.pdf.get("path") != pv.get("path"):
+            return {"ok": False, "error": "stale_document"}
+        stops.sort(key=lambda s: int(s["page"]))
+        self.bb.set_skeleton(
+            scope=resolved_scope,
+            start_page=s_pg,
+            end_page=e_pg,
+            angle=angle,
+            stops=stops,
+            skip_notes=skip_notes,
+            engine=engine,
+        )
+        self.bb.set_worker_status("ready", job_label="")
+        stop_preview = " · ".join(f"{s.get('title', '')[:32]} (Tr.{s.get('page', s_pg)})" for s in stops[:4])
+        self.bb.push_ready_inbox(
+            "skeleton_ready",
+            f"Khung xương '{resolved_scope}' đã sẵn sàng ({len(stops)} mốc): {stop_preview}.",
+            detail={"scope": resolved_scope, "start_page": s_pg, "end_page": e_pg, "engine": engine},
+        )
+        return {"ok": True, "scope": resolved_scope, "start_page": s_pg, "end_page": e_pg, "stops": stops, "skip_notes": skip_notes, "engine": engine}
+
+    def dispatch_scout(
+        self,
+        *,
+        scope: str = "",
+        start_page: int | None = None,
+        end_page: int | None = None,
+        angle: str = "",
+        use_llm: bool = True,
+    ) -> dict[str, Any]:
+        """Non-blocking (<5ms) on-demand Gemini scout for any chapter/range/angle."""
+        job_id = f"scout_{uuid.uuid4().hex[:8]}"
+
+        def _worker() -> None:
+            try:
+                self.run_scout_sync(
+                    scope=scope,
+                    start_page=start_page,
+                    end_page=end_page,
+                    angle=angle,
+                    use_llm=use_llm,
+                )
+            except Exception:
+                self.bb.set_worker_status("ready", job_label="")
+
+        t = threading.Thread(target=_worker, name=f"eris-{job_id}", daemon=True)
+        with self._job_lock:
+            self._active_threads = [x for x in self._active_threads if x.is_alive()]
+            self._active_threads.append(t)
+        t.start()
+        return {"ok": True, "accepted": True, "job_id": job_id, "scope": scope}

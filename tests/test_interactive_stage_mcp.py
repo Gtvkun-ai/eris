@@ -59,7 +59,7 @@ def test_interactive_stage_mcp_end_to_end() -> None:
         # Verify UI assets and live state endpoint
         with urllib.request.urlopen(f"{base_url}/", timeout=3) as resp:
             html = resp.read().decode("utf-8")
-            assert "Eris · Interactive Stage" in html
+            assert "Eris · Focus Desk" in html
 
         # Update parameter live
         upd_res = json.loads(srv.call_tool("stage_update", {"params": {"length": 2.8}}))

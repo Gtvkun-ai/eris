@@ -144,6 +144,7 @@ def test_mcp_non_blocking_dual_brain_tools() -> None:
         names = {t["name"] for t in tools}
         assert {
             "study_dispatch_triage",
+            "study_dispatch_scout",
             "study_update_contract",
             "study_progress_topic",
             "study_consume_inbox",
@@ -184,16 +185,94 @@ def test_scan_structure_on_real_java_pdf_if_present(tmp_path: Path) -> None:
     assert by_num[8]["start_page"] == 239
     assert by_num[10]["start_page"] == 266
 
-    # Run deterministic triage + verify real 3-tier notebook written cleanly
+    # Run deterministic triage: Earned Notebook should NOT prematurely write .md before user learns/saves!
     bb = StudyBlackboard(session_id="real_java_401", notebooks_dir=tmp_path / "notebooks")
     mgr = StudyBackgroundManager(bb)
     res = mgr.run_triage_sync(pdf_path, use_llm=False, auto_prefetch_first=False)
     assert res["ok"] is True
     assert res["core_count"] == 4  # Ch 6, 7, 8, 10 prioritized via filename hints!
     assert res["reference_count"] >= 10  # Remaining chapters cleanly placed in 70% Reference tier
-    nb = Path(res["notebook_path"])
-    assert nb.is_file()
-    txt = nb.read_text(encoding="utf-8")
+    assert res["notebook_path"] == ""  # Earned Notebook rule: no premature .md file!
+    # Real PDF view is auto-pointed to Ch.6 start page (173)!
+    snap = bb.snapshot()
+    assert snap["pdf_view"]["page"] == 173
+    assert snap["pdf_view"]["total_pages"] == 401
+
+    # Private background scout builds a chapter skeleton solely for Eris's voice brief (never cluttering UI)
+    scout_res = mgr.run_scout_sync(scope="Ch.6", angle="phỏng vấn nhanh", use_llm=False)
+    assert scout_res["ok"] is True
+    assert scout_res["start_page"] == 173
+    assert len(scout_res["stops"]) >= 2
+    brief_after_scout = StudyConductor(bb).build_voice_brief()
+    assert brief_after_scout["active_skeleton"]["pages"] == "173-198"
+    assert len(brief_after_scout["active_skeleton"]["stops"]) >= 2
+
+    # Once user learns/saves a real note, the .md notebook materializes cleanly on disk!
+    bb.patch_live_note(title="Bẫy Singleton", content="Singleton ≠ thread-safe", tag="trap")
+    nb_path = Path(bb.snapshot()["notebook_path"])
+    assert nb_path.is_file()
+    txt = nb_path.read_text(encoding="utf-8")
     assert "SPRING-FRAMEWORK" in txt.upper()
-    assert "MICROSERVICE" in txt.upper()
+    assert "Bẫy Singleton" in txt
     assert "Tr. 173" in txt
+
+
+def test_focus_desk_pdf_streaming_highlight_and_concept_tabs() -> None:
+    pdf_path = Path(
+        r"C:\Users\Gtvkun\Downloads\2023_Ch6_7_8_10_Interview_Guide To Clear Java Developer Interview_Contains 250+ Java, Spring-Boot, Microservice Interview Questions.pdf"
+    )
+    import urllib.request
+
+    srv = MCPStdioServer(
+        name="eris_stage",
+        command=[sys.executable, str(ROOT / "tools" / "interactive_stage" / "server.py"), "--port", "0"],
+        env={"ERIS_STAGE_NO_AUTOLAUNCH": "1", "ERIS_STAGE_OFFLINE_WORKER": "1", "ERIS_STAGE_NO_WAKEUP": "1"},
+    )
+    try:
+        tools = srv.start()
+        names = {t["name"] for t in tools}
+        assert {"desk_open_pdf", "desk_highlight", "desk_show_concept", "desk_switch_tab"} <= names
+
+        # 1. Open Concept Card tab
+        c_res = json.loads(
+            srv.call_tool(
+                "desk_show_concept",
+                {
+                    "title": "Spring IoC & Dependency Injection",
+                    "kicker": "CH.6 · KIẾN THỨC NỀN",
+                    "markdown": "Thay vì tự `new`, Spring Container tạo và bơm dependency vào qua Constructor.",
+                    "trap": "Đừng dùng Field Injection `@Autowired` nếu muốn dễ viết Unit Test.",
+                },
+            )
+        )
+        assert c_res["ok"] is True
+        assert c_res["tab"] == "concept"
+        base_url = c_res["url"].rstrip("/")
+
+        # Verify vendor PDF.js assets are served locally
+        with urllib.request.urlopen(f"{base_url}/vendor/pdf.min.mjs", timeout=3) as resp:
+            assert resp.status == 200
+            assert len(resp.read(1024)) == 1024
+
+        # 2. If real PDF is present, test opening Page 173 + Highlight + HTTP Range streaming (206)
+        if pdf_path.is_file():
+            p_res = json.loads(
+                srv.call_tool(
+                    "desk_open_pdf",
+                    {
+                        "path": str(pdf_path),
+                        "page": 173,
+                        "highlight_quote": "What is dependency injection?",
+                        "highlight_label": "Câu mở đầu Ch.6",
+                    },
+                )
+            )
+            assert p_res["ok"] is True
+            assert p_res["page"] == 173
+            req = urllib.request.Request(f"{base_url}/api/pdf/file", headers={"Range": "bytes=0-1023"})
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                assert resp.status == 206
+                head = resp.read()
+                assert head.startswith(b"%PDF-")
+    finally:
+        srv.close()

@@ -1,6 +1,6 @@
 # Sổ tay sống: Phiên học cùng Eris
 
-> **Cập nhật lúc:** 2026-12-17 19:15 · **Tổng trang nguồn:** 1
+> **Cập nhật lúc:** 2026-12-17 21:54 · **Tổng trang nguồn:** 1
 
 ## 0. Hợp đồng học tập (Learning Contract)
 - **Mục đích:** Phỏng vấn thực tập
